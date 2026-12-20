@@ -1,0 +1,6 @@
+{
+  "name": "Organiza",
+  "description": "Aplicação web de organização pessoal com quadro Kanban, gestão de tarefas, checklists, histórico e relatórios de produtividade.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,265 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --surface: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --surface-hover: #e8eef6;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --column: #f1f5f9;
+  --column-hover: #e2e8f0;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-foreground: #ffffff;
+  --navy: #172554;
+  --secondary: #e2e8f0;
+  --secondary-foreground: #1e293b;
+  --success: #10b981;
+  --success-text: #047857;
+  --success-soft: #ecfdf5;
+  --warning: #f59e0b;
+  --warning-text: #b45309;
+  --warning-soft: #fffbeb;
+  --orange: #f97316;
+  --orange-text: #c2410c;
+  --orange-soft: #fff7ed;
+  --destructive: #ef4444;
+  --destructive-text: #b91c1c;
+  --destructive-soft: #fef2f2;
+  --violet: #8b5cf6;
+  --violet-text: #6d28d9;
+  --violet-soft: #f5f3ff;
+  --sidebar-bg: #ffffff;
+  --sidebar-border: #e2e8f0;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.07);
+  --shadow-modal: 0 24px 64px -16px rgba(15, 23, 42, 0.22);
+}
+
+.dark {
+  --background: #0b1120;
+  --foreground: #f1f5f9;
+  --surface: #111827;
+  --surface-subtle: #162033;
+  --surface-hover: #1e293b;
+  --card: #131c2e;
+  --card-foreground: #f1f5f9;
+  --column: #0f172a;
+  --column-hover: #1a253b;
+  --border: #1e293b;
+  --border-strong: #334155;
+  --muted: #162033;
+  --muted-foreground: #94a3b8;
+  --primary: #3b82f6;
+  --primary-hover: #2563eb;
+  --primary-foreground: #ffffff;
+  --navy: #dbeafe;
+  --secondary: #1e293b;
+  --secondary-foreground: #e2e8f0;
+  --success: #10b981;
+  --success-text: #34d399;
+  --success-soft: rgba(16, 185, 129, 0.14);
+  --warning: #f59e0b;
+  --warning-text: #fbbf24;
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --orange: #fb923c;
+  --orange-text: #fdba74;
+  --orange-soft: rgba(249, 115, 22, 0.16);
+  --destructive: #f87171;
+  --destructive-text: #fca5a5;
+  --destructive-soft: rgba(239, 68, 68, 0.16);
+  --violet: #a78bfa;
+  --violet-text: #c4b5fd;
+  --violet-soft: rgba(139, 92, 246, 0.16);
+  --sidebar-bg: #0d1526;
+  --sidebar-border: #1e293b;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 8px 20px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.65);
+}
+
+@theme inline {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--background);
+    color: var(--foreground);
+    overflow: hidden;
+  }
+
+  .dark body {
+    letter-spacing: 0.006em;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    &:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+  }
+}
+
+/* Custom subtle scrollbars */
+.kanban-scroll::-webkit-scrollbar,
+.app-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.kanban-scroll::-webkit-scrollbar-track,
+.app-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kanban-scroll::-webkit-scrollbar-thumb,
+.app-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
+}
+
+.kanban-scroll::-webkit-scrollbar-thumb:hover,
+.app-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted-foreground);
+}
+
+/* Compositor-only micro-animations */
+@keyframes modalFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalScaleIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-modal-overlay {
+  animation: modalFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-modal-panel {
+  animation: modalScaleIn 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-toast-in {
+  animation: toastSlideIn 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-modal-overlay,
+  .animate-modal-panel,
+  .animate-toast-in {
+    animation: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Helper utility for semantic borders and surfaces */
+.bg-app-bg {
+  background-color: var(--background);
+}
+.bg-app-surface {
+  background-color: var(--surface);
+}
+.bg-app-subtle {
+  background-color: var(--surface-subtle);
+}
+.bg-app-card {
+  background-color: var(--card);
+}
+.bg-app-column {
+  background-color: var(--column);
+}
+.bg-app-sidebar {
+  background-color: var(--sidebar-bg);
+}
+.border-app {
+  border-color: var(--border);
+}
+.border-app-strong {
+  border-color: var(--border-strong);
+}
+.text-app-fg {
+  color: var(--foreground);
+}
+.text-app-muted {
+  color: var(--muted-foreground);
+}
+.text-app-primary {
+  color: var(--primary);
+}
+.text-app-navy {
+  color: var(--navy);
+}
+.bg-app-primary {
+  background-color: var(--primary);
+}
+.bg-app-primary:hover {
+  background-color: var(--primary-hover);
+}
+.card-shadow {
+  box-shadow: var(--shadow-card);
+}
+.card-shadow-hover:hover {
+  box-shadow: var(--shadow-card-hover);
+}
+.modal-shadow {
+  box-shadow: var(--shadow-modal);
+}

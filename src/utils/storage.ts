@@ -1,7 +1,7 @@
 import { buildSeedState } from '../data/seed';
+import { DEMO_USER_IDENTITY } from '../identity/userIdentity';
 import {
   BoardState,
-  CURRENT_USER,
   ChecklistItem,
   HistoryEventType,
   KanbanColumn,
@@ -11,13 +11,14 @@ import {
   TaskComment,
   TaskHistoryEvent,
   TaskPriority,
-  ThemeMode,
 } from '../types';
-import { createId } from './date';
+import { canonicalizeTagList } from './boardOps';
+import { generateUuid } from './id';
 
 export const STORAGE_KEY = 'organiza_demo_state_v1';
 export const BACKUP_STORAGE_KEY = 'organiza_demo_state_backup_latest';
 export const CORRUPT_STORAGE_KEY = 'organiza_demo_state_corrupt_latest';
+export const CONFLICT_STORAGE_KEY = 'organiza_demo_state_conflict_latest';
 export const PRE_RESTORE_STORAGE_KEY = 'organiza_demo_state_pre_restore_latest';
 export const CURRENT_SCHEMA_VERSION = 1;
 
@@ -30,8 +31,12 @@ const VALID_HISTORY_TYPES = new Set<HistoryEventType>([
   'priority_changed',
   'due_date_changed',
   'column_moved',
+  'completion_changed',
   'tags_changed',
   'checklist_updated',
+  'comment_added',
+  'comment_updated',
+  'comment_deleted',
   'archived',
   'restored',
 ]);
@@ -73,6 +78,8 @@ export interface LoadStateResult {
   backupAvailable: boolean;
   /** Conteúdo bruto original quando houve falha/corrupção, mantido sem alterações. */
   preservedRaw: string | null;
+  /** Conteúdo bruto lido quando o estado foi carregado normalmente (status 'ok'). */
+  loadedRaw: string | null;
   warnings: string[];
   error: string | null;
 }
@@ -86,6 +93,28 @@ export interface RawReadResult {
 export interface SaveStateResult {
   ok: boolean;
   error: string | null;
+  quotaExceeded?: boolean;
+}
+
+export interface PreserveStateResult {
+  ok: boolean;
+  error: string | null;
+  quotaExceeded: boolean;
+}
+
+export interface ConflictPreservationResult extends PreserveStateResult {
+  target: 'conflict' | 'corrupt' | 'none';
+}
+
+export interface PendingLoadSideEffects {
+  preserveCorrupt?: { raw: string; reason: string };
+  backupBeforeWrite?: { raw: string; reason: BackupReason };
+}
+
+export interface BoardLoadPlan {
+  result: LoadStateResult;
+  pending: PendingLoadSideEffects;
+  hasPendingSideEffects: boolean;
 }
 
 export interface LoadOptions {
@@ -117,6 +146,24 @@ export function getDefaultStorage(): StorageAdapter | null {
   return null;
 }
 
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { name?: unknown; code?: unknown };
+  return (
+    candidate.name === 'QuotaExceededError' ||
+    candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    candidate.code === 22 ||
+    candidate.code === 1014
+  );
+}
+
+export function serializeBoardState(state: BoardState): string {
+  return JSON.stringify({
+    ...state,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+  });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -143,16 +190,15 @@ function normalizeISODateTime(value: unknown, fallback: string): string {
   return fallback;
 }
 
-function makeUniqueId(base: string, used: Set<string>, prefix: string): string {
+function makeUniqueId(base: string, used: Set<string>, _prefix: string): string {
   const cleaned = base.trim();
   if (cleaned && !used.has(cleaned)) {
     used.add(cleaned);
     return cleaned;
   }
-  let candidate = cleaned ? `${cleaned}_dup` : createId(prefix);
-  let counter = 1;
+  let candidate = generateUuid();
   while (used.has(candidate)) {
-    candidate = cleaned ? `${cleaned}_dup_${counter++}` : createId(prefix);
+    candidate = generateUuid();
   }
   used.add(candidate);
   return candidate;
@@ -189,12 +235,25 @@ export function readRawState(storage: StorageAdapter | null = getDefaultStorage(
 // 2. BACKUP
 // ============================================================================
 
-export function createStateBackup(
+export function createStateBackupDetailed(
   raw: string,
   reason: BackupReason,
   storage: StorageAdapter | null = getDefaultStorage()
-): boolean {
-  if (!storage || !raw) return false;
+): PreserveStateResult {
+  if (!storage) {
+    return {
+      ok: false,
+      quotaExceeded: false,
+      error: 'O armazenamento local não está disponível neste navegador.',
+    };
+  }
+  if (!raw) {
+    return {
+      ok: false,
+      quotaExceeded: false,
+      error: 'Nenhum conteúdo disponível para criar backup.',
+    };
+  }
   try {
     const record: StoredBackupRecord = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -204,10 +263,25 @@ export function createStateBackup(
       raw,
     };
     storage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(record));
-    return true;
-  } catch {
-    return false;
+    return { ok: true, quotaExceeded: false, error: null };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
+    return {
+      ok: false,
+      quotaExceeded,
+      error: quotaExceeded
+        ? 'O espaço de armazenamento local está cheio. Não foi possível criar backup de segurança.'
+        : 'Não foi possível criar backup de segurança neste navegador.',
+    };
   }
+}
+
+export function createStateBackup(
+  raw: string,
+  reason: BackupReason,
+  storage: StorageAdapter | null = getDefaultStorage()
+): boolean {
+  return createStateBackupDetailed(raw, reason, storage).ok;
 }
 
 export function preserveCorruptPayload(
@@ -229,6 +303,98 @@ export function preserveCorruptPayload(
     return true;
   } catch {
     return false;
+  }
+}
+
+export function preserveExternalConflictPayload(
+  raw: string,
+  reason: string,
+  storage: StorageAdapter | null = getDefaultStorage()
+): ConflictPreservationResult {
+  if (!raw || !raw.trim()) {
+    return { ok: true, error: null, quotaExceeded: false, target: 'none' };
+  }
+  if (!storage) {
+    return {
+      ok: false,
+      error: 'O armazenamento local não está disponível neste navegador.',
+      quotaExceeded: false,
+      target: 'none',
+    };
+  }
+
+  const envelope = validateRawEnvelope(raw);
+  let isValidPayload = false;
+  if (envelope.status === 'valid') {
+    try {
+      migrateBoardState(envelope.parsed, envelope.version);
+      isValidPayload = true;
+    } catch {
+      isValidPayload = false;
+    }
+  }
+  const targetKey = isValidPayload ? CONFLICT_STORAGE_KEY : CORRUPT_STORAGE_KEY;
+  const target: 'conflict' | 'corrupt' = isValidPayload ? 'conflict' : 'corrupt';
+
+  try {
+    storage.setItem(
+      targetKey,
+      JSON.stringify({
+        schemaVersion: envelope.status === 'valid' ? envelope.version : null,
+        sourceKey: STORAGE_KEY,
+        reason,
+        savedAt: new Date().toISOString(),
+        raw,
+      })
+    );
+    return { ok: true, error: null, quotaExceeded: false, target };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
+    return {
+      ok: false,
+      error: quotaExceeded
+        ? 'O espaço de armazenamento local está cheio. Não foi possível preservar a versão da outra aba antes de salvar.'
+        : 'Não foi possível preservar a versão da outra aba antes de salvar.',
+      quotaExceeded,
+      target,
+    };
+  }
+}
+
+export function preserveInMemoryStatePreRestore(
+  state: BoardState,
+  reason = 'pre-accept-external',
+  storage: StorageAdapter | null = getDefaultStorage()
+): PreserveStateResult {
+  if (!storage) {
+    return {
+      ok: false,
+      quotaExceeded: false,
+      error:
+        'O armazenamento local não está disponível. Suas alterações em memória não foram substituídas.',
+    };
+  }
+  try {
+    storage.setItem(
+      PRE_RESTORE_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        sourceKey: STORAGE_KEY,
+        reason,
+        savedAt: new Date().toISOString(),
+        raw: serializeBoardState(state),
+      })
+    );
+    return { ok: true, quotaExceeded: false, error: null };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
+    return {
+      ok: false,
+      quotaExceeded,
+      error: quotaExceeded
+        ? 'O espaço de armazenamento local está cheio. Não foi possível preservar suas alterações em memória; nenhum dado local foi descartado.'
+        : 'Não foi possível preservar suas alterações em memória antes da atualização; nenhum dado local foi descartado.',
+    };
   }
 }
 
@@ -514,7 +680,7 @@ function sanitizeComments(raw: unknown, fallbackTime: string): TaskComment[] {
       authorName:
         typeof entry.authorName === 'string' && entry.authorName.trim()
           ? entry.authorName.trim()
-          : CURRENT_USER.name,
+          : DEMO_USER_IDENTITY.name,
       authorAvatar:
         typeof entry.authorAvatar === 'string' && entry.authorAvatar.trim()
           ? entry.authorAvatar.trim()
@@ -528,19 +694,35 @@ function sanitizeComments(raw: unknown, fallbackTime: string): TaskComment[] {
   return comments;
 }
 
-function sanitizeHistory(raw: unknown, fallbackTime: string): TaskHistoryEvent[] {
-  if (!Array.isArray(raw)) return [];
+function sanitizeHistory(
+  raw: unknown,
+  fallbackTime: string,
+  taskTitle: string
+): SanitizationResult<TaskHistoryEvent[]> {
+  if (!Array.isArray(raw)) return { value: [], warnings: [] };
   const usedIds = new Set<string>();
   const events: TaskHistoryEvent[] = [];
+  const warnings: string[] = [];
 
   raw.forEach((entry) => {
     if (!isRecord(entry)) return;
     const message = typeof entry.message === 'string' ? entry.message.trim() : '';
     if (!message) return;
     const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
-    const rawType = typeof entry.type === 'string' ? (entry.type as HistoryEventType) : null;
-    const type: HistoryEventType =
-      rawType && VALID_HISTORY_TYPES.has(rawType) ? rawType : 'description_changed';
+    const rawTypeStr = typeof entry.type === 'string' ? entry.type.trim() : '';
+    let type: HistoryEventType;
+    if (rawTypeStr && VALID_HISTORY_TYPES.has(rawTypeStr as HistoryEventType)) {
+      type = rawTypeStr as HistoryEventType;
+    } else if (rawTypeStr === 'unknown') {
+      type = 'unknown';
+    } else {
+      type = 'unknown';
+      warnings.push(
+        rawTypeStr
+          ? `Evento de histórico com tipo desconhecido ("${rawTypeStr}") na tarefa "${taskTitle}" foi marcado como desconhecido.`
+          : `Evento de histórico sem tipo válido na tarefa "${taskTitle}" foi marcado como desconhecido.`
+      );
+    }
     events.push({
       id: makeUniqueId(rawId, usedIds, 'hs'),
       type,
@@ -548,12 +730,12 @@ function sanitizeHistory(raw: unknown, fallbackTime: string): TaskHistoryEvent[]
       actorName:
         typeof entry.actorName === 'string' && entry.actorName.trim()
           ? entry.actorName.trim()
-          : CURRENT_USER.name,
+          : DEMO_USER_IDENTITY.name,
       createdAt: normalizeISODateTime(entry.createdAt, fallbackTime),
     });
   });
 
-  return events;
+  return { value: events, warnings };
 }
 
 export function normalizeAllTaskPositions(tasks: Task[]): {
@@ -599,7 +781,8 @@ export function normalizeAllTaskPositions(tasks: Task[]): {
 
 export function sanitizeTasks(
   rawTasks: unknown[],
-  columns: KanbanColumn[]
+  columns: KanbanColumn[],
+  tagDefs: TagDefinition[] = []
 ): SanitizationResult<Task[]> {
   const warnings: string[] = [];
   const usedIds = new Set<string>();
@@ -649,13 +832,9 @@ export function sanitizeTasks(
     const description = typeof entry.description === 'string' ? entry.description : '';
 
     const tags = Array.isArray(entry.tags)
-      ? Array.from(
-          new Set(
-            entry.tags
-              .filter((tg): tg is string => typeof tg === 'string')
-              .map((tg) => tg.trim())
-              .filter(Boolean)
-          )
+      ? canonicalizeTagList(
+          entry.tags.filter((tg): tg is string => typeof tg === 'string'),
+          tagDefs
         )
       : [];
 
@@ -684,6 +863,9 @@ export function sanitizeTasks(
         ? entry.position
         : index;
 
+    const historyResult = sanitizeHistory(entry.history, createdAt, rawTitle);
+    warnings.push(...historyResult.warnings);
+
     tasks.push({
       id,
       title: rawTitle,
@@ -695,7 +877,7 @@ export function sanitizeTasks(
       dueDate,
       checklist: sanitizeChecklist(entry.checklist, createdAt),
       comments: sanitizeComments(entry.comments, createdAt),
-      history: sanitizeHistory(entry.history, createdAt),
+      history: historyResult.value,
       createdAt,
       updatedAt,
       completedAt,
@@ -741,7 +923,7 @@ export function sanitizeBoardState(
   const tagResult = sanitizeTags(parsed.tags);
   warnings.push(...tagResult.warnings);
 
-  const taskResult = sanitizeTasks(parsed.tasks as unknown[], colResult.value);
+  const taskResult = sanitizeTasks(parsed.tasks as unknown[], colResult.value, tagResult.value);
   warnings.push(...taskResult.warnings);
 
   const boardName =
@@ -749,18 +931,17 @@ export function sanitizeBoardState(
       ? parsed.boardName.trim()
       : seed.boardName;
 
-  const theme: ThemeMode = parsed.theme === 'dark' ? 'dark' : 'light';
-  const sidebarCollapsed = Boolean(parsed.sidebarCollapsed);
+  const boardId =
+    typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : undefined;
 
   return {
     state: {
+      ...(boardId ? { id: boardId } : {}),
       schemaVersion: CURRENT_SCHEMA_VERSION,
       boardName,
       columns: colResult.value,
       tasks: taskResult.value,
       tags: tagResult.value,
-      theme,
-      sidebarCollapsed,
     },
     warnings,
   };
@@ -793,7 +974,7 @@ function buildInMemoryFallback(seedFactory: () => BoardState): BoardState {
   };
 }
 
-export function loadBoardState(options: LoadOptions = {}): LoadStateResult {
+export function inspectBoardStateForHydration(options: LoadOptions = {}): BoardLoadPlan {
   const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
   const seedFactory = options.seedFactory ?? buildSeedState;
   const migrateFn = options.migrate ?? ((p, v) => migrateBoardState(p, v, seedFactory));
@@ -802,59 +983,7 @@ export function loadBoardState(options: LoadOptions = {}): LoadStateResult {
 
   if (read.status === 'error') {
     return {
-      status: 'error',
-      state: buildInMemoryFallback(seedFactory),
-      isHydrated: true,
-      canPersist: false,
-      shouldPersistAfterHydration: false,
-      migratedFromVersion: null,
-      backupAvailable: hasBackupAvailable(storage),
-      preservedRaw: null,
-      warnings: [],
-      error: read.error,
-    };
-  }
-
-  if (read.status === 'empty' || read.raw === null) {
-    return {
-      status: 'empty',
-      state: buildInMemoryFallback(seedFactory),
-      isHydrated: true,
-      canPersist: true,
-      shouldPersistAfterHydration: false,
-      migratedFromVersion: null,
-      backupAvailable: hasBackupAvailable(storage),
-      preservedRaw: null,
-      warnings: [],
-      error: null,
-    };
-  }
-
-  const envelope = validateRawEnvelope(read.raw);
-
-  if (envelope.status === 'corrupt' || envelope.status === 'incompatible') {
-    preserveCorruptPayload(read.raw, envelope.status, storage);
-    return {
-      status: envelope.status,
-      state: buildInMemoryFallback(seedFactory),
-      isHydrated: true,
-      canPersist: false,
-      shouldPersistAfterHydration: false,
-      migratedFromVersion: null,
-      backupAvailable: hasBackupAvailable(storage),
-      preservedRaw: read.raw,
-      warnings: [],
-      error: envelope.error,
-    };
-  }
-
-  const needsMigration = envelope.version < CURRENT_SCHEMA_VERSION;
-
-  // Regra obrigatória: preservar cópia do estado original antes de qualquer migração.
-  if (needsMigration) {
-    const backedUp = createStateBackup(read.raw, 'pre-migration', storage);
-    if (!backedUp) {
-      return {
+      result: {
         status: 'error',
         state: buildInMemoryFallback(seedFactory),
         isHydrated: true,
@@ -862,58 +991,194 @@ export function loadBoardState(options: LoadOptions = {}): LoadStateResult {
         shouldPersistAfterHydration: false,
         migratedFromVersion: null,
         backupAvailable: hasBackupAvailable(storage),
-        preservedRaw: read.raw,
+        preservedRaw: null,
+        loadedRaw: null,
         warnings: [],
-        error:
-          'Não foi possível criar backup antes da migração dos dados. O conteúdo original foi preservado e o salvamento automático está pausado.',
-      };
-    }
+        error: read.error,
+      },
+      pending: {},
+      hasPendingSideEffects: false,
+    };
   }
+
+  if (read.status === 'empty' || read.raw === null) {
+    return {
+      result: {
+        status: 'empty',
+        state: buildInMemoryFallback(seedFactory),
+        isHydrated: true,
+        canPersist: true,
+        shouldPersistAfterHydration: false,
+        migratedFromVersion: null,
+        backupAvailable: hasBackupAvailable(storage),
+        preservedRaw: null,
+        loadedRaw: null,
+        warnings: [],
+        error: null,
+      },
+      pending: {},
+      hasPendingSideEffects: false,
+    };
+  }
+
+  const envelope = validateRawEnvelope(read.raw);
+
+  if (envelope.status === 'corrupt' || envelope.status === 'incompatible') {
+    return {
+      result: {
+        status: envelope.status,
+        state: buildInMemoryFallback(seedFactory),
+        isHydrated: true,
+        canPersist: false,
+        shouldPersistAfterHydration: false,
+        migratedFromVersion: null,
+        backupAvailable: hasBackupAvailable(storage),
+        preservedRaw: read.raw,
+        loadedRaw: null,
+        warnings: [],
+        error: envelope.error,
+      },
+      pending: {
+        preserveCorrupt: { raw: read.raw, reason: envelope.status },
+      },
+      hasPendingSideEffects: true,
+    };
+  }
+
+  const needsMigration = envelope.version < CURRENT_SCHEMA_VERSION;
 
   try {
     const migrated = migrateFn(envelope.parsed, envelope.version);
     const hadWarnings = migrated.warnings.length > 0;
-
-    // Se houve sanitização/normalização em dados v1, garante backup antes de sobrescrever
-    if (!needsMigration && hadWarnings) {
-      createStateBackup(read.raw, 'corrupt-recovery', storage);
-    }
+    const backupReason: BackupReason | null = needsMigration
+      ? 'pre-migration'
+      : hadWarnings
+      ? 'corrupt-recovery'
+      : null;
 
     return {
-      status: needsMigration ? 'migrated' : hadWarnings ? 'recovered' : 'ok',
-      state: {
-        ...migrated.state,
-        schemaVersion: CURRENT_SCHEMA_VERSION,
+      result: {
+        status: needsMigration ? 'migrated' : hadWarnings ? 'recovered' : 'ok',
+        state: {
+          ...migrated.state,
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+        },
+        isHydrated: true,
+        canPersist: backupReason === null,
+        shouldPersistAfterHydration: needsMigration || hadWarnings,
+        migratedFromVersion: needsMigration ? envelope.version : null,
+        backupAvailable: hasBackupAvailable(storage),
+        preservedRaw: backupReason !== null ? read.raw : null,
+        loadedRaw: !needsMigration && !hadWarnings ? read.raw : null,
+        warnings: migrated.warnings,
+        error: null,
       },
-      isHydrated: true,
-      canPersist: true,
-      shouldPersistAfterHydration: needsMigration || hadWarnings,
-      migratedFromVersion: needsMigration ? envelope.version : null,
-      backupAvailable: hasBackupAvailable(storage),
-      preservedRaw: null,
-      warnings: migrated.warnings,
-      error: null,
+      pending:
+        backupReason !== null
+          ? { backupBeforeWrite: { raw: read.raw, reason: backupReason } }
+          : {},
+      hasPendingSideEffects: backupReason !== null,
     };
   } catch (err) {
-    preserveCorruptPayload(
-      read.raw,
-      err instanceof Error ? err.message : 'migration-failed',
-      storage
-    );
     return {
-      status: 'error',
-      state: buildInMemoryFallback(seedFactory),
-      isHydrated: true,
-      canPersist: false,
-      shouldPersistAfterHydration: false,
-      migratedFromVersion: envelope.version,
-      backupAvailable: hasBackupAvailable(storage),
-      preservedRaw: read.raw,
-      warnings: [],
-      error:
-        'Não foi possível migrar ou recuperar os dados com segurança. O conteúdo original foi preservado e o salvamento automático está pausado.',
+      result: {
+        status: 'error',
+        state: buildInMemoryFallback(seedFactory),
+        isHydrated: true,
+        canPersist: false,
+        shouldPersistAfterHydration: false,
+        migratedFromVersion: envelope.version,
+        backupAvailable: hasBackupAvailable(storage),
+        preservedRaw: read.raw,
+        loadedRaw: null,
+        warnings: [],
+        error:
+          'Não foi possível migrar ou recuperar os dados com segurança. O conteúdo original foi preservado e o salvamento automático está pausado.',
+      },
+      pending: {
+        ...(needsMigration
+          ? { backupBeforeWrite: { raw: read.raw, reason: 'pre-migration' as BackupReason } }
+          : {}),
+        preserveCorrupt: {
+          raw: read.raw,
+          reason: err instanceof Error ? err.message : 'migration-failed',
+        },
+      },
+      hasPendingSideEffects: true,
     };
   }
+}
+
+export function applyLoadSideEffects(
+  plan: BoardLoadPlan,
+  storage: StorageAdapter | null = getDefaultStorage()
+): LoadStateResult {
+  let finalResult: LoadStateResult = { ...plan.result };
+
+  if (plan.pending.backupBeforeWrite) {
+    const { raw, reason } = plan.pending.backupBeforeWrite;
+    const backupOutcome = createStateBackupDetailed(raw, reason, storage);
+    if (!backupOutcome.ok) {
+      const errorMessage =
+        reason === 'pre-migration'
+          ? backupOutcome.quotaExceeded
+            ? 'O espaço de armazenamento local está cheio. Não foi possível criar backup antes da migração dos dados. O conteúdo original foi preservado e o salvamento automático está pausado.'
+            : 'Não foi possível criar backup antes da migração dos dados. O conteúdo original foi preservado e o salvamento automático está pausado.'
+          : backupOutcome.quotaExceeded
+          ? 'O espaço de armazenamento local está cheio. Não foi possível criar backup antes de recuperar os dados. O conteúdo original foi preservado e o salvamento automático está pausado.'
+          : 'Não foi possível criar backup antes de recuperar os dados. O conteúdo original foi preservado e o salvamento automático está pausado.';
+
+      if (plan.pending.preserveCorrupt) {
+        preserveCorruptPayload(
+          plan.pending.preserveCorrupt.raw,
+          plan.pending.preserveCorrupt.reason,
+          storage
+        );
+      }
+
+      return {
+        ...finalResult,
+        status: 'error',
+        canPersist: false,
+        shouldPersistAfterHydration: false,
+        preservedRaw: raw,
+        loadedRaw: null,
+        backupAvailable: hasBackupAvailable(storage),
+        error: errorMessage,
+      };
+    }
+
+    finalResult = {
+      ...finalResult,
+      backupAvailable: hasBackupAvailable(storage),
+      ...(finalResult.status === 'migrated' || finalResult.status === 'recovered'
+        ? { canPersist: true, preservedRaw: null, loadedRaw: raw }
+        : {}),
+    };
+  }
+
+  if (plan.pending.preserveCorrupt) {
+    preserveCorruptPayload(
+      plan.pending.preserveCorrupt.raw,
+      plan.pending.preserveCorrupt.reason,
+      storage
+    );
+    finalResult = {
+      ...finalResult,
+      backupAvailable: hasBackupAvailable(storage),
+    };
+  }
+
+  return finalResult;
+}
+
+export function loadBoardState(options: LoadOptions = {}): LoadStateResult {
+  const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
+  const plan = inspectBoardStateForHydration(options);
+  if (!plan.hasPendingSideEffects) {
+    return plan.result;
+  }
+  return applyLoadSideEffects(plan, storage);
 }
 
 export function recoverStateFromBackup(
@@ -1040,13 +1305,15 @@ export function executeBackupRestore(
       );
       previousStatePreserved = true;
     }
-  } catch {
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
     return {
       ok: false,
       state: null,
       warnings: [],
-      error:
-        'Não foi possível preservar o estado atual antes da restauração. Nenhum dado foi substituído.',
+      error: quotaExceeded
+        ? 'O espaço de armazenamento local está cheio. Não foi possível preservar o estado atual antes da restauração. Nenhum dado foi substituído.'
+        : 'Não foi possível preservar o estado atual antes da restauração. Nenhum dado foi substituído.',
       savedRaw: null,
       previousStatePreserved: false,
       backupMeta: recovery.backupMeta,
@@ -1062,13 +1329,15 @@ export function executeBackupRestore(
   try {
     serialized = JSON.stringify(payload);
     storage.setItem(STORAGE_KEY, serialized);
-  } catch {
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
     return {
       ok: false,
       state: null,
       warnings: [],
-      error:
-        'Não foi possível gravar o backup restaurado neste navegador. Os dados anteriores foram mantidos.',
+      error: quotaExceeded
+        ? 'O espaço de armazenamento local está cheio. Não foi possível gravar o backup restaurado neste navegador. Os dados anteriores foram mantidos.'
+        : 'Não foi possível gravar o backup restaurado neste navegador. Os dados anteriores foram mantidos.',
       savedRaw: null,
       previousStatePreserved,
       backupMeta: recovery.backupMeta,
@@ -1210,17 +1479,17 @@ export function saveBoardState(
     };
   }
   try {
-    const payload: BoardState = {
-      ...state,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-    };
-    const serialized = JSON.stringify(payload);
+    const serialized = serializeBoardState(state);
     storage.setItem(STORAGE_KEY, serialized);
-    return { ok: true, error: null, serialized };
-  } catch {
+    return { ok: true, error: null, quotaExceeded: false, serialized };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
     return {
       ok: false,
-      error: 'Não foi possível salvar as alterações localmente neste navegador.',
+      quotaExceeded,
+      error: quotaExceeded
+        ? 'O espaço de armazenamento local está cheio. Exporte seus dados ou libere espaço neste navegador.'
+        : 'Não foi possível salvar as alterações localmente neste navegador.',
     };
   }
 }

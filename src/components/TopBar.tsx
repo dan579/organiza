@@ -11,11 +11,14 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { CURRENT_USER, KanbanColumn, NavPage, Task, ThemeMode } from '../types';
+import { UserIdentity } from '../identity/userIdentity';
+import { KanbanColumn, NavPage, Task, ThemeMode } from '../types';
+import { activeDialogStack } from '../utils/a11y';
 import { formatShortDate, isDueToday, isTaskOverdue } from '../utils/date';
 import { UserAvatar } from './PriorityIndicator';
 
 interface TopBarProps {
+  currentUser: UserIdentity;
   activePage: NavPage;
   tasks: Task[];
   columns: KanbanColumn[];
@@ -38,6 +41,7 @@ const PAGE_TITLES: Record<NavPage, string> = {
 };
 
 export function TopBar({
+  currentUser,
   activePage,
   tasks,
   columns,
@@ -57,7 +61,9 @@ export function TopBar({
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
+  const notifButtonRef = useRef<HTMLButtonElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -71,9 +77,35 @@ export function TopBar({
         setProfileOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (activeDialogStack.size() > 0) return;
+
+      if (profileOpen) {
+        e.preventDefault();
+        setProfileOpen(false);
+        profileButtonRef.current?.focus();
+        return;
+      }
+      if (notifOpen) {
+        e.preventDefault();
+        setNotifOpen(false);
+        notifButtonRef.current?.focus();
+        return;
+      }
+      if (searchFocused) {
+        e.preventDefault();
+        setSearchFocused(false);
+        globalSearchRef.current?.blur();
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [profileOpen, notifOpen, searchFocused, globalSearchRef]);
 
   const columnMap = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
 
@@ -129,6 +161,14 @@ export function TopBar({
             value={query}
             onFocus={() => setSearchFocused(true)}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && searchFocused) {
+                e.preventDefault();
+                e.stopPropagation();
+                setSearchFocused(false);
+                e.currentTarget.blur();
+              }
+            }}
             placeholder="Buscar tarefas no Organiza..."
             className="w-full h-9 pl-9 pr-8 rounded-lg bg-app-subtle border border-transparent focus:border-[var(--primary)] focus:bg-app-card text-sm text-app-fg placeholder:text-app-muted transition-colors"
             aria-label="Pesquisa global de tarefas"
@@ -196,6 +236,7 @@ export function TopBar({
         {/* Notifications popover */}
         <div ref={notifRef} className="relative">
           <button
+            ref={notifButtonRef}
             type="button"
             onClick={() => {
               setNotifOpen((v) => !v);
@@ -203,6 +244,8 @@ export function TopBar({
             }}
             className="relative w-9 h-9 rounded-lg flex items-center justify-center text-app-muted hover:text-app-fg hover:bg-app-subtle transition-colors"
             aria-label="Notificações e prazos próximos"
+            aria-haspopup="dialog"
+            aria-expanded={notifOpen}
             title="Prazos e alertas"
           >
             <Bell className="w-4.5 h-4.5" />
@@ -217,7 +260,10 @@ export function TopBar({
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl bg-app-card border border-app modal-shadow overflow-hidden z-40">
+            <div
+              data-dropdown-open="true"
+              className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl bg-app-card border border-app modal-shadow overflow-hidden z-40"
+            >
               <div className="px-4 py-3 border-b border-app flex items-center justify-between">
                 <span className="text-sm font-semibold text-app-fg">Prazos e lembretes</span>
                 <span className="text-xs text-app-muted tabular-nums">
@@ -271,6 +317,7 @@ export function TopBar({
         {/* Profile popover */}
         <div ref={profileRef} className="relative">
           <button
+            ref={profileButtonRef}
             type="button"
             onClick={() => {
               setProfileOpen((v) => !v);
@@ -278,14 +325,20 @@ export function TopBar({
             }}
             className="flex items-center gap-2 p-1 rounded-lg hover:bg-app-subtle transition-colors"
             aria-label="Menu do perfil"
+            aria-haspopup="menu"
+            aria-expanded={profileOpen}
           >
-            <UserAvatar src={CURRENT_USER.avatar} name={CURRENT_USER.name} size="sm" />
+            <UserAvatar src={currentUser.avatar} name={currentUser.name} size="sm" />
           </button>
 
           {profileOpen && (
-            <div className="absolute right-0 mt-2 w-64 rounded-xl bg-app-card border border-app modal-shadow overflow-hidden z-40">
+            <div
+              role="menu"
+              data-dropdown-open="true"
+              className="absolute right-0 mt-2 w-64 rounded-xl bg-app-card border border-app modal-shadow overflow-hidden z-40"
+            >
               <div className="px-4 py-3 border-b border-app">
-                <p className="text-sm font-semibold text-app-fg truncate">{CURRENT_USER.name}</p>
+                <p className="text-sm font-semibold text-app-fg truncate">{currentUser.name}</p>
                 <p className="text-xs text-app-muted truncate mt-0.5">
                   Ambiente de demonstração local
                 </p>

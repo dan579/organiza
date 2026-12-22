@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import {
   BarChart3,
   CheckSquare,
@@ -11,10 +12,13 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { CURRENT_USER, NavPage, ThemeMode } from '../types';
+import { UserIdentity } from '../identity/userIdentity';
+import { NavPage, ThemeMode } from '../types';
+import { useDialogFocus } from '../utils/a11y';
 import { UserAvatar } from './PriorityIndicator';
 
 interface SidebarProps {
+  currentUser: UserIdentity;
   activePage: NavPage;
   onSelectPage: (page: NavPage) => void;
   collapsed: boolean;
@@ -54,6 +58,7 @@ export function OrganizaLogoMark() {
 }
 
 export function Sidebar({
+  currentUser,
   activePage,
   onSelectPage,
   collapsed,
@@ -65,6 +70,12 @@ export function Sidebar({
   onOpenHelp,
   overdueCount,
 }: SidebarProps) {
+  const mobileDrawerRef = useRef<HTMLElement>(null);
+
+  useDialogFocus(mobileOpen, mobileDrawerRef, {
+    onEscape: onCloseMobile,
+  });
+
   const renderSidebarBody = (isMobile: boolean) => {
     const isCollapsed = isMobile ? false : collapsed;
 
@@ -219,16 +230,16 @@ export function Sidebar({
               onSelectPage('settings');
               if (isMobile) onCloseMobile();
             }}
-            title={isCollapsed ? CURRENT_USER.name : undefined}
+            title={isCollapsed ? currentUser.name : undefined}
             className={`mt-1 w-full flex items-center rounded-lg hover:bg-app-subtle transition-colors text-left ${
               isCollapsed ? 'justify-center py-2 px-0' : 'p-2 gap-2.5'
             }`}
           >
-            <UserAvatar src={CURRENT_USER.avatar} name={CURRENT_USER.name} size="sm" />
+            <UserAvatar src={currentUser.avatar} name={currentUser.name} size="sm" />
             {!isCollapsed && (
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-app-fg truncate leading-tight">
-                  {CURRENT_USER.name}
+                  {currentUser.name}
                 </p>
                 <p className="text-[11px] text-app-muted truncate leading-tight mt-0.5">
                   Modo demonstração
@@ -260,7 +271,14 @@ export function Sidebar({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-[264px] max-w-[85vw] h-full modal-shadow">
+          <aside
+            ref={mobileDrawerRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu de navegação"
+            className="relative z-10 w-[264px] max-w-[85vw] h-full modal-shadow outline-none"
+          >
             {renderSidebarBody(true)}
           </aside>
         </div>

@@ -18,6 +18,7 @@ import {
   Task,
   TaskPriority,
 } from '../types';
+import { hasTag, normalizeTagLabel } from '../utils/boardOps';
 import { formatShortDate, isTaskOverdue } from '../utils/date';
 import { TagText } from './PriorityIndicator';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -52,6 +53,8 @@ export function TaskListView({
 }: TaskListViewProps) {
   const [tab, setTab] = useState<ListTab>('active');
   const [search, setSearch] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState<TaskPriority | 'all'>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<ListSort>('dueDate');
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
 
@@ -81,6 +84,27 @@ export function TaskListView({
     return { active, overdue, completed, archived };
   }, [tasks, columnMap]);
 
+  const availableTags = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const def of tags) {
+      const cleaned = normalizeTagLabel(def.name);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (!map.has(key)) map.set(key, cleaned);
+    }
+    for (const task of tasks) {
+      for (const raw of task.tags) {
+        const cleaned = normalizeTagLabel(raw);
+        if (!cleaned) continue;
+        const key = cleaned.toLowerCase();
+        if (!map.has(key)) map.set(key, cleaned);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [tags, tasks]);
+
+  const hasFilters = Boolean(search.trim()) || priorityFilter !== 'all' || tagFilter !== 'all';
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = tasks.filter((t) => {
@@ -92,6 +116,12 @@ export function TaskListView({
         if (tab === 'active' && isDone) return false;
         if (tab === 'completed' && !isDone) return false;
         if (tab === 'overdue' && (isDone || !isTaskOverdue(t.dueDate, false))) return false;
+      }
+      if (priorityFilter !== 'all' && t.priority !== priorityFilter) {
+        return false;
+      }
+      if (tagFilter !== 'all' && !hasTag(t.tags, tagFilter)) {
+        return false;
       }
       if (q) {
         return (
@@ -114,7 +144,7 @@ export function TaskListView({
     });
 
     return list;
-  }, [tasks, tab, search, sortBy, columnMap]);
+  }, [tasks, tab, search, priorityFilter, tagFilter, sortBy, columnMap]);
 
   const tabs: { id: ListTab; label: string; count: number }[] = [
     { id: 'active', label: 'Em aberto', count: counts.active },
@@ -167,8 +197,8 @@ export function TaskListView({
             })}
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 sm:w-64">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[180px] sm:w-56">
               <Search className="w-3.5 h-3.5 text-app-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -190,6 +220,34 @@ export function TaskListView({
             </div>
 
             <select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as TaskPriority | 'all')}
+              aria-label="Filtrar por prioridade"
+              className="h-9 px-3 rounded-lg border border-app bg-app-card text-xs font-medium text-app-fg"
+            >
+              <option value="all">Todas prioridades</option>
+              {(['urgente', 'alta', 'media', 'baixa'] as TaskPriority[]).map((p) => (
+                <option key={p} value={p}>
+                  {PRIORITY_META[p].label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              aria-label="Filtrar por etiqueta"
+              className="h-9 px-3 rounded-lg border border-app bg-app-card text-xs font-medium text-app-fg max-w-[160px]"
+            >
+              <option value="all">Todas etiquetas</option>
+              {availableTags.map((tg) => (
+                <option key={tg} value={tg}>
+                  {tg}
+                </option>
+              ))}
+            </select>
+
+            <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as ListSort)}
               aria-label="Ordenar lista"
@@ -200,6 +258,21 @@ export function TaskListView({
               <option value="title">Por título</option>
               <option value="updatedAt">Mais recentes</option>
             </select>
+
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPriorityFilter('all');
+                  setTagFilter('all');
+                }}
+                className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-medium text-app-muted hover:text-app-fg whitespace-nowrap"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Limpar</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -209,8 +282,8 @@ export function TaskListView({
             <div className="px-6 py-12 text-center">
               <p className="text-sm font-medium text-app-fg">Nenhuma tarefa nesta visão</p>
               <p className="mt-1 text-xs text-app-muted">
-                {search
-                  ? 'Tente remover o termo de busca ou escolher outra aba.'
+                {hasFilters
+                  ? 'Tente ajustar ou limpar os filtros e a busca aplicados.'
                   : 'Crie uma nova tarefa ou alterne para outra categoria.'}
               </p>
             </div>

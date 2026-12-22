@@ -1,3 +1,5 @@
+import { DEMO_USER_IDENTITY } from './identity/userIdentity';
+
 export type NavPage = 'overview' | 'board' | 'tasks' | 'reports' | 'settings';
 
 export type TaskPriority = 'baixa' | 'media' | 'alta' | 'urgente';
@@ -33,10 +35,15 @@ export type HistoryEventType =
   | 'priority_changed'
   | 'due_date_changed'
   | 'column_moved'
+  | 'completion_changed'
   | 'tags_changed'
   | 'checklist_updated'
+  | 'comment_added'
+  | 'comment_updated'
+  | 'comment_deleted'
   | 'archived'
-  | 'restored';
+  | 'restored'
+  | 'unknown';
 
 export interface TaskHistoryEvent {
   id: string;
@@ -79,14 +86,24 @@ export interface Task {
 }
 
 export interface BoardState {
+  /** Identificador UUID opcional do quadro (preservando compatibilidade com snapshots v1 legados). */
+  id?: string;
   schemaVersion?: number;
   boardName: string;
   columns: KanbanColumn[];
   tasks: Task[];
   tags: TagDefinition[];
+}
+
+export interface UserPreferences {
   theme: ThemeMode;
   sidebarCollapsed: boolean;
 }
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  theme: 'light',
+  sidebarCollapsed: false,
+};
 
 export interface TaskFilters {
   search: string;
@@ -150,9 +167,12 @@ export const TAG_PALETTE = [
   '#64748B',
 ];
 
+/**
+ * @deprecated Prefira injetar `UserIdentity` via store/props (ou `DEMO_USER_IDENTITY` explicitamente no modo demo).
+ */
 export const CURRENT_USER = {
-  name: 'Mariana Costa',
-  email: 'mariana.demo@organiza.app',
-  role: 'Conta de demonstração',
-  avatar: '/src/assets/images/avatar_demo_user_1797731209804.jpg',
+  name: DEMO_USER_IDENTITY.name,
+  email: DEMO_USER_IDENTITY.email ?? '',
+  role: DEMO_USER_IDENTITY.role ?? '',
+  avatar: DEMO_USER_IDENTITY.avatar ?? '',
 };

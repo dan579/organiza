@@ -7,6 +7,8 @@ import {
   TaskPriority,
 } from '../types';
 import { CreateTaskInput } from '../hooks/useOrganizaStore';
+import { useDialogFocus } from '../utils/a11y';
+import { findTagDefinition, hasTag, normalizeTagLabel } from '../utils/boardOps';
 
 interface TaskCreateModalProps {
   open: boolean;
@@ -36,6 +38,7 @@ export function TaskCreateModal({
   const [newTagInput, setNewTagInput] = useState('');
   const [error, setError] = useState('');
 
+  const formRef = useRef<HTMLFormElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -48,32 +51,33 @@ export function TaskCreateModal({
       setSelectedTags([]);
       setNewTagInput('');
       setError('');
-      setTimeout(() => titleRef.current?.focus(), 40);
     }
   }, [open, defaultColumnId, columns]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useDialogFocus(open, formRef, {
+    initialFocusRef: titleRef,
+    onEscape: onClose,
+  });
 
   if (!open) return null;
 
   const toggleTag = (name: string) => {
+    const canonical = findTagDefinition(tags, name)?.name ?? normalizeTagLabel(name);
+    if (!canonical) return;
+    const key = canonical.toLowerCase();
     setSelectedTags((prev) =>
-      prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name]
+      hasTag(prev, canonical)
+        ? prev.filter((t) => normalizeTagLabel(t).toLowerCase() !== key)
+        : [...prev, canonical]
     );
   };
 
   const handleAddNewTag = () => {
-    const cleaned = newTagInput.trim();
+    const cleaned = normalizeTagLabel(newTagInput);
     if (!cleaned) return;
-    if (!selectedTags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
-      setSelectedTags((prev) => [...prev, cleaned]);
+    const canonical = findTagDefinition(tags, cleaned)?.name ?? cleaned;
+    if (!hasTag(selectedTags, canonical)) {
+      setSelectedTags((prev) => [...prev, canonical]);
     }
     setNewTagInput('');
   };
@@ -105,9 +109,11 @@ export function TaskCreateModal({
       onClick={onClose}
     >
       <form
+        ref={formRef}
+        tabIndex={-1}
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-xl max-h-[95vh] sm:max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-xl bg-app-card border border-app modal-shadow animate-modal-panel overflow-hidden"
+        className="w-full sm:max-w-xl max-h-[95vh] sm:max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-xl bg-app-card border border-app modal-shadow animate-modal-panel overflow-hidden outline-none"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-app shrink-0">
           <h2 id="create-task-title" className="text-base font-semibold text-app-fg">
@@ -224,7 +230,7 @@ export function TaskCreateModal({
             </span>
             <div className="flex flex-wrap gap-1.5">
               {tags.map((tg) => {
-                const active = selectedTags.includes(tg.name);
+                const active = hasTag(selectedTags, tg.name);
                 return (
                   <button
                     key={tg.name}
@@ -245,7 +251,7 @@ export function TaskCreateModal({
                 );
               })}
               {selectedTags
-                .filter((name) => !tags.some((t) => t.name === name))
+                .filter((name) => !findTagDefinition(tags, name))
                 .map((name) => (
                   <button
                     key={name}

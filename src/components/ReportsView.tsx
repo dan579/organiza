@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { KanbanColumn, PRIORITY_META, TagDefinition, Task, TaskPriority } from '../types';
+import { findTagDefinition, normalizeTagLabel } from '../utils/boardOps';
 import { isTaskOverdue } from '../utils/date';
 
 interface ReportsViewProps {
@@ -79,17 +80,30 @@ export function ReportsView({ columns, tasks, tags }: ReportsViewProps) {
   }, [activeTasks]);
 
   const byTag = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, { name: string; count: number; color: string }>();
     activeTasks.forEach((t) => {
-      t.tags.forEach((tg) => map.set(tg, (map.get(tg) ?? 0) + 1));
+      const seenInTask = new Set<string>();
+      t.tags.forEach((rawTag) => {
+        const cleaned = normalizeTagLabel(rawTag);
+        if (!cleaned) return;
+        const key = cleaned.toLowerCase();
+        if (seenInTask.has(key)) return;
+        seenInTask.add(key);
+
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          const def = findTagDefinition(tags, cleaned);
+          map.set(key, {
+            name: def?.name ?? cleaned,
+            count: 1,
+            color: def?.color ?? '#64748B',
+          });
+        }
+      });
     });
-    const list = Array.from(map.entries())
-      .map(([name, count]) => ({
-        name,
-        count,
-        color: tags.find((tg) => tg.name === name)?.color ?? '#64748B',
-      }))
-      .sort((a, b) => b.count - a.count);
+    const list = Array.from(map.values()).sort((a, b) => b.count - a.count);
     const max = Math.max(1, ...list.map((i) => i.count));
     return { list, max };
   }, [activeTasks, tags]);

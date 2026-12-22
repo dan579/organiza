@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { Columns3, GripVertical, Keyboard, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import { useDialogFocus } from '../utils/a11y';
 
 interface HelpModalProps {
   open: boolean;
@@ -8,14 +9,13 @@ interface HelpModalProps {
 }
 
 export function HelpModal({ open, onClose, onResetDemo }: HelpModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
+  useDialogFocus(open, panelRef, {
+    initialFocusRef: closeBtnRef,
+    onEscape: onClose,
+  });
 
   if (!open) return null;
 
@@ -28,7 +28,9 @@ export function HelpModal({ open, onClose, onResetDemo }: HelpModalProps) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-xl bg-app-card border border-app modal-shadow animate-modal-panel overflow-hidden"
+        ref={panelRef}
+        tabIndex={-1}
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-xl bg-app-card border border-app modal-shadow animate-modal-panel overflow-hidden outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-app">
@@ -41,6 +43,7 @@ export function HelpModal({ open, onClose, onResetDemo }: HelpModalProps) {
             </p>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             className="p-2 rounded-lg text-app-muted hover:text-app-fg hover:bg-app-subtle transition-colors"

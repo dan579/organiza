@@ -2,19 +2,27 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BACKUP_STORAGE_KEY,
+  CONFLICT_STORAGE_KEY,
   CORRUPT_STORAGE_KEY,
   CURRENT_SCHEMA_VERSION,
   PRE_RESTORE_STORAGE_KEY,
   STORAGE_KEY,
   StorageAdapter,
+  applyLoadSideEffects,
   buildExportPayload,
   createStateBackup,
+  createStateBackupDetailed,
   detectExternalStorageChange,
   executeBackupRestore,
+  inspectBoardStateForHydration,
+  isQuotaExceededError,
   loadBoardState,
+  preserveExternalConflictPayload,
+  preserveInMemoryStatePreRestore,
   readLatestBackup,
   recoverStateFromBackup,
   saveBoardState,
+  serializeBoardState,
 } from './storage';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageAdapter & {
@@ -96,7 +104,8 @@ describe('Organiza — proteção e integridade da persistência local', () => {
     assert.equal(result.shouldPersistAfterHydration, true);
     assert.equal(result.state.schemaVersion, CURRENT_SCHEMA_VERSION);
     assert.equal(result.state.boardName, 'Quadro legado');
-    assert.equal(result.state.theme, 'dark');
+    assert.equal('theme' in result.state, false);
+    assert.equal('sidebarCollapsed' in result.state, false);
     assert.equal(result.state.tasks.length, 1);
     assert.equal(result.backupAvailable, true);
 
@@ -640,5 +649,393 @@ describe('Organiza — proteção e integridade da persistência local', () => {
     assert.equal(reloaded.canPersist, true);
     assert.equal(reloaded.state.boardName, initial.state.boardName);
     assert.equal(reloaded.state.tasks.length, initial.state.tasks.length);
+  });
+
+  it('19. Sanitização preserva novos tipos de histórico (comentários/conclusão) e deduplica etiquetas case-insensitive', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      boardName: 'Histórico 02.1',
+      columns: [{ id: 'c1', title: 'Única', position: 0, isCompletion: true }],
+      tags: [{ name: 'Urgente', color: '#EF4444' }],
+      tasks: [
+        {
+          id: 't1',
+          title: 'Com histórico novo',
+          columnId: 'c1',
+          position: 0,
+          tags: ['urgente', ' URGENTE ', 'NovaTag', 'novatag'],
+          history: [
+            { id: 'h1', type: 'created', message: 'Criada', actorName: 'Mariana', createdAt: '2026-12-01T10:00:00.000Z' },
+            { id: 'h2', type: 'comment_added', message: 'Comentário adicionado.', actorName: 'Mariana', createdAt: '2026-12-01T10:01:00.000Z' },
+            { id: 'h3', type: 'comment_updated', message: 'Comentário editado.', actorName: 'Mariana', createdAt: '2026-12-01T10:02:00.000Z' },
+            { id: 'h4', type: 'comment_deleted', message: 'Comentário excluído.', actorName: 'Mariana', createdAt: '2026-12-01T10:03:00.000Z' },
+            { id: 'h5', type: 'completion_changed', message: 'Status alterado.', actorName: 'Mariana', createdAt: '2026-12-01T10:04:00.000Z' },
+          ],
+        },
+      ],
+    });
+
+    const storage = createMemoryStorage({ [STORAGE_KEY]: raw });
+    const loaded = loadBoardState({ storage });
+    assert.equal(loaded.status, 'ok');
+    assert.equal(loaded.canPersist, true);
+    const task = loaded.state.tasks[0];
+    assert.deepEqual(task.tags, ['Urgente', 'NovaTag']);
+    assert.deepEqual(
+      task.history.map((h) => h.type),
+      ['created', 'comment_added', 'comment_updated', 'comment_deleted', 'completion_changed']
+    );
+  });
+});
+
+describe('Organiza — confiabilidade de estado e persistência (Implementação 03.1)', () => {
+  it('20. preserveExternalConflictPayload não sobrescreve BACKUP_STORAGE_KEY (A02)', () => {
+    const validBackupRaw = JSON.stringify({
+      schemaVersion: 1,
+      boardName: 'Backup válido anterior',
+      columns: [{ id: 'c1', title: 'A fazer', position: 0, isCompletion: true }],
+      tasks: [{ id: 't_bkp', title: 'Segura', columnId: 'c1', position: 0 }],
+    });
+    const storage = createMemoryStorage();
+    assert.equal(createStateBackup(validBackupRaw, 'pre-migration', storage), true);
+    const originalBackupEntry = storage.getItem(BACKUP_STORAGE_KEY);
+
+    // Conflito com payload externo corrompido -> vai para CORRUPT_STORAGE_KEY
+    const corruptRes = preserveExternalConflictPayload(
+      '{ json inválido',
+      'conflict-keep-local',
+      storage
+    );
+    assert.equal(corruptRes.ok, true);
+    assert.equal(corruptRes.target, 'corrupt');
+    assert.equal(storage.getItem(BACKUP_STORAGE_KEY), originalBackupEntry);
+    assert.equal(JSON.parse(storage.getItem(CORRUPT_STORAGE_KEY) || '{}').raw, '{ json inválido');
+
+    // Conflito com payload estruturalmente inválido (sem colunas) -> vai para CORRUPT_STORAGE_KEY
+    const noColsRaw = JSON.stringify({ schemaVersion: 1, columns: [], tasks: [] });
+    const noColsRes = preserveExternalConflictPayload(noColsRaw, 'conflict-keep-local', storage);
+    assert.equal(noColsRes.ok, true);
+    assert.equal(noColsRes.target, 'corrupt');
+    assert.equal(storage.getItem(BACKUP_STORAGE_KEY), originalBackupEntry);
+
+    // Conflito com payload externo válido -> vai para CONFLICT_STORAGE_KEY
+    const externalValidRaw = JSON.stringify({
+      schemaVersion: 1,
+      boardName: 'Outra aba válida',
+      columns: [{ id: 'c1', title: 'A fazer', position: 0, isCompletion: true }],
+      tasks: [],
+    });
+    const validRes = preserveExternalConflictPayload(
+      externalValidRaw,
+      'conflict-keep-local',
+      storage
+    );
+    assert.equal(validRes.ok, true);
+    assert.equal(validRes.target, 'conflict');
+    assert.equal(storage.getItem(BACKUP_STORAGE_KEY), originalBackupEntry);
+    const storedConflict = JSON.parse(storage.getItem(CONFLICT_STORAGE_KEY) || '{}');
+    assert.equal(storedConflict.raw, externalValidRaw);
+    assert.equal(storedConflict.reason, 'conflict-keep-local');
+
+    // Payload vazio não grava nada nem sobrescreve backup
+    const emptyRes = preserveExternalConflictPayload('', 'conflict-keep-local', storage);
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.target, 'none');
+    assert.equal(storage.getItem(BACKUP_STORAGE_KEY), originalBackupEntry);
+  });
+
+  it('21. preserveInMemoryStatePreRestore usa StorageAdapter e reporta falhas sem descartar dados (A04)', () => {
+    const sampleState = loadBoardState({ storage: createMemoryStorage() }).state;
+
+    // Sucesso grava em PRE_RESTORE_STORAGE_KEY
+    const okStorage = createMemoryStorage();
+    const okRes = preserveInMemoryStatePreRestore(sampleState, 'pre-accept-external', okStorage);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.error, null);
+    assert.equal(okRes.quotaExceeded, false);
+    const saved = JSON.parse(okStorage.getItem(PRE_RESTORE_STORAGE_KEY) || '{}');
+    assert.equal(saved.reason, 'pre-accept-external');
+    assert.equal(saved.raw, serializeBoardState(sampleState));
+
+    // Storage indisponível retorna erro explícito
+    const noStorageRes = preserveInMemoryStatePreRestore(sampleState, 'pre-accept-external', null);
+    assert.equal(noStorageRes.ok, false);
+    assert.equal(noStorageRes.quotaExceeded, false);
+    assert.ok(noStorageRes.error && noStorageRes.error.includes('não foram substituídas'));
+
+    // Erro de quota retorna quotaExceeded=true e mensagem clara
+    const quotaStorage: StorageAdapter = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+    };
+    const quotaRes = preserveInMemoryStatePreRestore(
+      sampleState,
+      'pre-accept-external',
+      quotaStorage
+    );
+    assert.equal(quotaRes.ok, false);
+    assert.equal(quotaRes.quotaExceeded, true);
+    assert.ok(quotaRes.error && quotaRes.error.includes('cheio'));
+  });
+
+  it('22. Falha de backup durante recuperação v1 bloqueia persistência automática e preserva original (A07)', () => {
+    const v1WithWarnings = JSON.stringify({
+      schemaVersion: 1,
+      boardName: 'Quadro v1 com aviso',
+      columns: [
+        { id: 'c1', title: 'A fazer', position: 0, isCompletion: false },
+        { id: 'c2', title: 'Feito', position: 1, isCompletion: true },
+      ],
+      tasks: [
+        {
+          id: 't1',
+          title: 'Prioridade inválida',
+          columnId: 'c1',
+          position: 0,
+          priority: 'extrema_invalida',
+        },
+      ],
+    });
+    const data = new Map<string, string>([[STORAGE_KEY, v1WithWarnings]]);
+    const failBackupStorage: StorageAdapter = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        if (k === BACKUP_STORAGE_KEY) {
+          throw new DOMException('Storage full', 'QuotaExceededError');
+        }
+        data.set(k, v);
+      },
+    };
+
+    const result = loadBoardState({ storage: failBackupStorage });
+    assert.equal(result.status, 'error');
+    assert.equal(result.canPersist, false);
+    assert.equal(result.shouldPersistAfterHydration, false);
+    assert.equal(result.preservedRaw, v1WithWarnings);
+    assert.ok(result.warnings.length > 0);
+    assert.ok(result.error && result.error.includes('cheio'));
+    assert.equal(data.get(STORAGE_KEY), v1WithWarnings);
+    assert.equal(result.state.tasks[0].title, 'Prioridade inválida');
+  });
+
+  it('23. Inicialização pura sob StrictMode não causa escritas duplicadas nem lê fora do inicializador (A08)', () => {
+    // Caso A: dados legados (v0) que exigem backup + migração
+    const legacyRaw = JSON.stringify({
+      boardName: 'Legado StrictMode',
+      columns: [{ id: 'c1', title: 'Única', position: 0, isCompletion: true }],
+      tasks: [{ id: 't1', title: 'Preservada', columnId: 'c1', position: 0 }],
+    });
+    const data = new Map<string, string>([[STORAGE_KEY, legacyRaw]]);
+    const writeCounts = new Map<string, number>();
+    const trackedStorage: StorageAdapter = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        writeCounts.set(k, (writeCounts.get(k) ?? 0) + 1);
+        data.set(k, v);
+      },
+    };
+
+    // StrictMode chama o inicializador duas vezes -> ZERO escritas durante render/inicialização
+    const plan1 = inspectBoardStateForHydration({ storage: trackedStorage });
+    const plan2 = inspectBoardStateForHydration({ storage: trackedStorage });
+    assert.equal(writeCounts.size, 0);
+    assert.equal(plan1.hasPendingSideEffects, true);
+    assert.equal(plan1.result.canPersist, false); // auto-save bloqueado até backup concluir
+    assert.equal(plan2.result.status, 'migrated');
+
+    // Efeito de hidratação protegido por ref executa backup exatamente UMA vez
+    let hydrationApplied = false;
+    let applied = plan1.result;
+    for (let mount = 0; mount < 2; mount++) {
+      if (plan1.hasPendingSideEffects && !hydrationApplied) {
+        hydrationApplied = true;
+        applied = applyLoadSideEffects(plan1, trackedStorage);
+      }
+    }
+    assert.equal(applied.canPersist, true);
+    assert.equal(writeCounts.get(BACKUP_STORAGE_KEY), 1);
+
+    // Efeito de persistência protegido por lastPersistedSerializedRef grava exatamente UMA vez
+    let lastPersisted: string | null = applied.shouldPersistAfterHydration
+      ? null
+      : serializeBoardState(applied.state);
+    for (let mount = 0; mount < 2; mount++) {
+      const serialized = serializeBoardState(applied.state);
+      if (applied.canPersist && serialized !== lastPersisted) {
+        const res = saveBoardState(applied.state, trackedStorage);
+        assert.equal(res.ok, true);
+        lastPersisted = res.serialized ?? serialized;
+      }
+    }
+    assert.equal(writeCounts.get(STORAGE_KEY), 1);
+
+    // Caso B: estado 'ok' devolve loadedRaw e não grava em remount StrictMode
+    const okWrites = new Map<string, number>();
+    const okStorage: StorageAdapter = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        okWrites.set(k, (okWrites.get(k) ?? 0) + 1);
+        data.set(k, v);
+      },
+    };
+    const okPlan = inspectBoardStateForHydration({ storage: okStorage });
+    assert.equal(okPlan.result.status, 'ok');
+    assert.equal(okPlan.hasPendingSideEffects, false);
+    assert.equal(okPlan.result.loadedRaw, data.get(STORAGE_KEY));
+    const okInitialSerialized = serializeBoardState(okPlan.result.state);
+    for (let mount = 0; mount < 2; mount++) {
+      const serialized = serializeBoardState(okPlan.result.state);
+      if (serialized !== okInitialSerialized) {
+        saveBoardState(okPlan.result.state, okStorage);
+      }
+    }
+    assert.equal(okWrites.size, 0);
+
+    // Caso C: estado 'empty' não grava seed em remount StrictMode
+    const emptyWrites = new Map<string, number>();
+    const emptyStorage: StorageAdapter = {
+      getItem: () => null,
+      setItem: (k) => {
+        emptyWrites.set(k, (emptyWrites.get(k) ?? 0) + 1);
+      },
+    };
+    const emptyPlan = inspectBoardStateForHydration({ storage: emptyStorage });
+    assert.equal(emptyPlan.result.status, 'empty');
+    assert.equal(emptyPlan.result.shouldPersistAfterHydration, false);
+    const emptyInitialSerialized = serializeBoardState(emptyPlan.result.state);
+    for (let mount = 0; mount < 2; mount++) {
+      const serialized = serializeBoardState(emptyPlan.result.state);
+      if (serialized !== emptyInitialSerialized) {
+        saveBoardState(emptyPlan.result.state, emptyStorage);
+      }
+    }
+    assert.equal(emptyWrites.size, 0);
+  });
+
+  it('24. Sanitização emite aviso e preserva eventos com HistoryEventType desconhecido como unknown (A13)', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 1,
+      boardName: 'Histórico legado',
+      columns: [{ id: 'c1', title: 'Única', position: 0, isCompletion: true }],
+      tasks: [
+        {
+          id: 't1',
+          title: 'Tarefa antiga',
+          columnId: 'c1',
+          position: 0,
+          history: [
+            {
+              id: 'h_ok',
+              type: 'created',
+              message: 'Criada.',
+              actorName: 'Mariana',
+              createdAt: '2026-12-01T10:00:00.000Z',
+            },
+            {
+              id: 'h_unk',
+              type: 'evento_futuro_v2',
+              message: 'Evento especial.',
+              actorName: 'Mariana',
+              createdAt: '2026-12-01T10:01:00.000Z',
+            },
+            {
+              id: 'h_missing',
+              message: 'Sem tipo definido.',
+              actorName: 'Mariana',
+              createdAt: '2026-12-01T10:02:00.000Z',
+            },
+          ],
+        },
+      ],
+    });
+    const storage = createMemoryStorage({ [STORAGE_KEY]: raw });
+    const loaded = loadBoardState({ storage });
+
+    assert.equal(loaded.status, 'recovered');
+    assert.equal(loaded.canPersist, true);
+    const types = loaded.state.tasks[0].history.map((h) => h.type);
+    assert.deepEqual(types, ['created', 'unknown', 'unknown']);
+    assert.ok(!types.includes('description_changed'));
+    assert.ok(loaded.warnings.some((w) => w.includes('evento_futuro_v2')));
+    assert.ok(loaded.warnings.some((w) => w.includes('sem tipo válido')));
+
+    // Recarregar após salvar estado sanitizado não gera loop de avisos
+    const saved = saveBoardState(loaded.state, storage);
+    assert.equal(saved.ok, true);
+    const reloaded = loadBoardState({ storage });
+    assert.equal(reloaded.status, 'ok');
+    assert.equal(reloaded.warnings.length, 0);
+    assert.deepEqual(
+      reloaded.state.tasks[0].history.map((h) => h.type),
+      ['created', 'unknown', 'unknown']
+    );
+  });
+
+  it('25. Diferenciação de QuotaExceededError em saveBoardState, backup e executeBackupRestore (A13)', () => {
+    assert.equal(isQuotaExceededError(new DOMException('full', 'QuotaExceededError')), true);
+    assert.equal(isQuotaExceededError({ name: 'NS_ERROR_DOM_QUOTA_REACHED' }), true);
+    assert.equal(isQuotaExceededError({ code: 22 }), true);
+    assert.equal(isQuotaExceededError({ code: 1014 }), true);
+    assert.equal(isQuotaExceededError(new Error('SecurityError')), false);
+    assert.equal(isQuotaExceededError(null), false);
+
+    const state = loadBoardState({ storage: createMemoryStorage() }).state;
+
+    // QuotaExceededError vs erro genérico em saveBoardState
+    const quotaStorage: StorageAdapter = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+    };
+    const genericStorage: StorageAdapter = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('Falha genérica de escrita');
+      },
+    };
+    const quotaSave = saveBoardState(state, quotaStorage);
+    assert.equal(quotaSave.ok, false);
+    assert.equal(quotaSave.quotaExceeded, true);
+    assert.ok(quotaSave.error && quotaSave.error.includes('cheio'));
+
+    const genericSave = saveBoardState(state, genericStorage);
+    assert.equal(genericSave.ok, false);
+    assert.equal(genericSave.quotaExceeded, false);
+    assert.ok(genericSave.error && !genericSave.error.includes('cheio'));
+
+    // QuotaExceededError em createStateBackupDetailed
+    const quotaBackup = createStateBackupDetailed('{"ok":true}', 'manual', quotaStorage);
+    assert.equal(quotaBackup.ok, false);
+    assert.equal(quotaBackup.quotaExceeded, true);
+
+    // QuotaExceededError em executeBackupRestore (etapa de gravação principal)
+    const currentRaw = serializeBoardState(state);
+    const data = new Map<string, string>([
+      [STORAGE_KEY, currentRaw],
+      [
+        BACKUP_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: 1,
+          savedAt: new Date().toISOString(),
+          reason: 'pre-reset',
+          raw: currentRaw,
+        }),
+      ],
+    ]);
+    const quotaMainWrite: StorageAdapter = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        if (k === STORAGE_KEY) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        data.set(k, v);
+      },
+    };
+    const restoreRes = executeBackupRestore(quotaMainWrite);
+    assert.equal(restoreRes.ok, false);
+    assert.ok(restoreRes.error && restoreRes.error.includes('cheio'));
   });
 });

@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Archive, ArrowRightLeft, X } from 'lucide-react';
 import { KanbanColumn } from '../types';
+import { useDialogFocus } from '../utils/a11y';
+import { getDeleteColumnFallbackColumn } from '../utils/boardOps';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -23,14 +25,13 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onCancel]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+
+  useDialogFocus(open, panelRef, {
+    initialFocusRef: cancelBtnRef,
+    onEscape: onCancel,
+  });
 
   if (!open) return null;
 
@@ -43,7 +44,9 @@ export function ConfirmDialog({
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-md rounded-xl bg-app-card border border-app modal-shadow p-6 animate-modal-panel"
+        ref={panelRef}
+        tabIndex={-1}
+        className="w-full max-w-md rounded-xl bg-app-card border border-app modal-shadow p-6 animate-modal-panel outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">
@@ -77,6 +80,7 @@ export function ConfirmDialog({
 
         <div className="mt-6 flex items-center justify-end gap-2.5">
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={onCancel}
             className="px-4 py-2 text-sm font-medium rounded-lg border border-app text-app-fg hover:bg-app-subtle transition-colors whitespace-nowrap shrink-0"
@@ -102,6 +106,7 @@ export function ConfirmDialog({
 interface DeleteColumnDialogProps {
   column: KanbanColumn | null;
   taskCount: number;
+  archivedCount?: number;
   otherColumns: KanbanColumn[];
   onCancel: () => void;
   onConfirm: (strategy: { action: 'move'; targetColumnId: string } | { action: 'archive' }) => void;
@@ -110,12 +115,15 @@ interface DeleteColumnDialogProps {
 export function DeleteColumnDialog({
   column,
   taskCount,
+  archivedCount = 0,
   otherColumns,
   onCancel,
   onConfirm,
 }: DeleteColumnDialogProps) {
   const [mode, setMode] = useState<'move' | 'archive'>('move');
   const [targetId, setTargetId] = useState<string>('');
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (column) {
@@ -124,16 +132,40 @@ export function DeleteColumnDialog({
     }
   }, [column, otherColumns]);
 
-  useEffect(() => {
-    if (!column) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [column, onCancel]);
+  useDialogFocus(Boolean(column), panelRef, {
+    initialFocusRef: cancelBtnRef,
+    onEscape: onCancel,
+  });
+
+  const fallbackColumn = useMemo(() => {
+    if (!column) return null;
+    return getDeleteColumnFallbackColumn([column, ...otherColumns], column.id);
+  }, [column, otherColumns]);
 
   if (!column) return null;
+
+  const selectedTarget = otherColumns.find((c) => c.id === targetId) ?? null;
+  const activeLabel = taskCount === 1 ? '1 tarefa ativa' : `${taskCount} tarefas ativas`;
+  const archivedLabel =
+    archivedCount === 1 ? '1 tarefa arquivada' : `${archivedCount} tarefas arquivadas`;
+  const totalCount = taskCount + archivedCount;
+
+  const descriptionText = (() => {
+    if (totalCount === 0) {
+      return 'Esta coluna não possui tarefas ativas nem arquivadas. Deseja removê-la do quadro?';
+    }
+    if (taskCount === 0 && archivedCount > 0) {
+      return fallbackColumn
+        ? `Esta coluna não possui tarefas ativas, mas possui ${archivedLabel}. Ao excluir, ${
+            archivedCount === 1 ? 'ela será vinculada' : 'elas serão vinculadas'
+          } à coluna "${fallbackColumn.title}" e permanecerão arquivadas — nenhuma tarefa será excluída.`
+        : `Esta coluna não possui tarefas ativas, mas possui ${archivedLabel}. Nenhuma tarefa será excluída.`;
+    }
+    if (archivedCount > 0) {
+      return `Esta coluna possui ${activeLabel} e ${archivedLabel}. Escolha o destino das tarefas antes de concluir — nenhuma tarefa será excluída.`;
+    }
+    return `Esta coluna possui ${activeLabel}. Escolha o destino delas antes de concluir — nenhuma tarefa será excluída.`;
+  })();
 
   return (
     <div
@@ -144,7 +176,9 @@ export function DeleteColumnDialog({
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-lg rounded-xl bg-app-card border border-app modal-shadow p-6 animate-modal-panel"
+        ref={panelRef}
+        tabIndex={-1}
+        className="w-full max-w-lg rounded-xl bg-app-card border border-app modal-shadow p-6 animate-modal-panel outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -152,11 +186,7 @@ export function DeleteColumnDialog({
             <h3 id="delete-col-title" className="text-base font-semibold text-app-fg">
               Excluir coluna &ldquo;{column.title}&rdquo;
             </h3>
-            <p className="mt-1 text-sm text-app-muted leading-relaxed">
-              {taskCount === 0
-                ? 'Esta coluna não possui tarefas ativas. Deseja removê-la do quadro?'
-                : `Esta coluna possui ${taskCount} ${taskCount === 1 ? 'tarefa ativa' : 'tarefas ativas'}. Escolha o destino delas antes de concluir — nenhuma tarefa será excluída.`}
-            </p>
+            <p className="mt-1 text-sm text-app-muted leading-relaxed">{descriptionText}</p>
           </div>
           <button
             type="button"
@@ -190,18 +220,26 @@ export function DeleteColumnDialog({
                   <span>Mover tarefas para outra coluna</span>
                 </div>
                 {mode === 'move' && (
-                  <select
-                    value={targetId}
-                    onChange={(e) => setTargetId(e.target.value)}
-                    className="mt-2.5 w-full rounded-lg border border-app bg-app-card px-3 py-2 text-sm text-app-fg"
-                  >
-                    {otherColumns.map((col) => (
-                      <option key={col.id} value={col.id}>
-                        {col.title}
-                        {col.isCompletion ? ' (conclusão)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <>
+                    <select
+                      value={targetId}
+                      onChange={(e) => setTargetId(e.target.value)}
+                      className="mt-2.5 w-full rounded-lg border border-app bg-app-card px-3 py-2 text-sm text-app-fg"
+                    >
+                      {otherColumns.map((col) => (
+                        <option key={col.id} value={col.id}>
+                          {col.title}
+                          {col.isCompletion ? ' (conclusão)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {archivedCount > 0 && selectedTarget && (
+                      <p className="mt-2 text-xs text-app-muted">
+                        As {archivedLabel} também serão vinculadas a &ldquo;{selectedTarget.title}&rdquo;,
+                        permanecendo arquivadas.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             </label>
@@ -227,6 +265,9 @@ export function DeleteColumnDialog({
                 </div>
                 <p className="mt-1 text-xs text-app-muted">
                   As tarefas sairão do Kanban e poderão ser restauradas em Configurações.
+                  {archivedCount > 0 && fallbackColumn
+                    ? ` As ${archivedLabel} já existentes também serão vinculadas a "${fallbackColumn.title}".`
+                    : ''}
                 </p>
               </div>
             </label>
@@ -235,6 +276,7 @@ export function DeleteColumnDialog({
 
         <div className="mt-6 flex items-center justify-end gap-2.5">
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={onCancel}
             className="px-4 py-2 text-sm font-medium rounded-lg border border-app text-app-fg hover:bg-app-subtle transition-colors whitespace-nowrap shrink-0"

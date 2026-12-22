@@ -40,6 +40,12 @@ import {
   isDueWithinDays,
   isTaskOverdue,
 } from '../utils/date';
+import {
+  getColumnTaskCounts,
+  hasTag,
+  normalizeTagLabel,
+  resolveTaskDropIndex,
+} from '../utils/boardOps';
 import { PriorityIndicator, TagText } from './PriorityIndicator';
 import { ConfirmDialog, DeleteColumnDialog } from './ConfirmDialog';
 
@@ -132,6 +138,8 @@ export function KanbanView({
   } | null>(null);
 
   const boardMenuRef = useRef<HTMLDivElement>(null);
+  const boardMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const filtersButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setBoardNameDraft(boardName);
@@ -150,9 +158,52 @@ export function KanbanView({
         setOpenCardMenuId(null);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+
+      if (openCardMenuId) {
+        e.preventDefault();
+        const cardId = openCardMenuId;
+        setOpenCardMenuId(null);
+        const trigger = document.querySelector<HTMLElement>(
+          `[data-card-menu-trigger="${cardId}"]`
+        );
+        trigger?.focus();
+        return;
+      }
+      if (openColMenuId) {
+        e.preventDefault();
+        const colId = openColMenuId;
+        setOpenColMenuId(null);
+        const trigger = document.querySelector<HTMLElement>(
+          `[data-col-menu-trigger="${colId}"]`
+        );
+        trigger?.focus();
+        return;
+      }
+      if (boardMenuOpen) {
+        e.preventDefault();
+        setBoardMenuOpen(false);
+        boardMenuButtonRef.current?.focus();
+        return;
+      }
+      if (filtersOpen) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && activeTag !== 'SELECT') {
+          e.preventDefault();
+          setFiltersOpen(false);
+          filtersButtonRef.current?.focus();
+        }
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openCardMenuId, openColMenuId, boardMenuOpen, filtersOpen]);
 
   const sortedColumns = useMemo(
     () => [...columns].sort((a, b) => a.position - b.position),
@@ -165,6 +216,20 @@ export function KanbanView({
   );
 
   const activeTasks = useMemo(() => tasks.filter((t) => !t.isArchived), [tasks]);
+
+  useEffect(() => {
+    setFilters((prev) => {
+      if (prev.tags.length === 0) return prev;
+      const valid = prev.tags.filter((tg) => {
+        const key = normalizeTagLabel(tg).toLowerCase();
+        if (!key) return false;
+        const inDefs = tags.some((def) => normalizeTagLabel(def.name).toLowerCase() === key);
+        const inTasks = activeTasks.some((t) => hasTag(t.tags, tg));
+        return inDefs || inTasks;
+      });
+      return valid.length === prev.tags.length ? prev : { ...prev, tags: valid };
+    });
+  }, [tags, activeTasks]);
 
   const activeFilterCount = useMemo(() => {
     let n = 0;
@@ -194,7 +259,7 @@ export function KanbanView({
         return false;
       }
 
-      if (filters.tags.length > 0 && !filters.tags.some((tg) => t.tags.includes(tg))) {
+      if (filters.tags.length > 0 && !filters.tags.some((tg) => hasTag(t.tags, tg))) {
         return false;
       }
 
@@ -258,9 +323,14 @@ export function KanbanView({
   };
 
   const handleToggleTagFilter = (tg: string) => {
+    const cleaned = normalizeTagLabel(tg);
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
     setFilters((prev) => ({
       ...prev,
-      tags: prev.tags.includes(tg) ? prev.tags.filter((x) => x !== tg) : [...prev.tags, tg],
+      tags: hasTag(prev.tags, cleaned)
+        ? prev.tags.filter((x) => normalizeTagLabel(x).toLowerCase() !== key)
+        : [...prev.tags, cleaned],
     }));
   };
 
@@ -281,19 +351,31 @@ export function KanbanView({
     }
 
     if (!draggingTaskId) return;
-    const colTasks = tasksByColumn.get(targetColumnId) ?? [];
-
-    let insertIndex = colTasks.length;
-    if (dropTaskTarget && dropTaskTarget.columnId === targetColumnId) {
-      const filteredWithoutDragged = colTasks.filter((t) => t.id !== draggingTaskId);
-      const targetIdx = filteredWithoutDragged.findIndex(
-        (t) => t.id === dropTaskTarget.taskId
-      );
-      if (targetIdx !== -1) {
-        insertIndex =
-          dropTaskTarget.position === 'before' ? targetIdx : targetIdx + 1;
-      }
+    const draggedTask = activeTasks.find((t) => t.id === draggingTaskId);
+    if (!draggedTask) {
+      setDraggingTaskId(null);
+      setDropColId(null);
+      setDropTaskTarget(null);
+      return;
     }
+
+    if (sortBy !== 'manual') {
+      // Com ordenação automática ativa, permite mover entre colunas sem alterar a ordem manual interna.
+      if (draggedTask.columnId !== targetColumnId) {
+        onMoveTask(draggingTaskId, targetColumnId);
+      }
+      setDraggingTaskId(null);
+      setDropColId(null);
+      setDropTaskTarget(null);
+      return;
+    }
+
+    const insertIndex = resolveTaskDropIndex(
+      activeTasks,
+      targetColumnId,
+      draggingTaskId,
+      dropTaskTarget
+    );
 
     onMoveTask(draggingTaskId, targetColumnId, insertIndex);
     setDraggingTaskId(null);
@@ -321,6 +403,8 @@ export function KanbanView({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') e.currentTarget.blur();
                   if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setBoardNameDraft(boardName);
                     setEditingBoardName(false);
                   }
@@ -361,16 +445,23 @@ export function KanbanView({
 
             <div ref={boardMenuRef} className="relative">
               <button
+                ref={boardMenuButtonRef}
                 type="button"
                 onClick={() => setBoardMenuOpen((v) => !v)}
                 className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-app text-xs font-medium text-app-fg hover:bg-app-subtle transition-colors whitespace-nowrap"
                 aria-label="Opções do quadro"
+                aria-haspopup="menu"
+                aria-expanded={boardMenuOpen}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Opções</span>
               </button>
               {boardMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40">
+                <div
+                  role="menu"
+                  data-dropdown-open="true"
+                  className="absolute right-0 mt-1.5 w-52 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40"
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -461,8 +552,10 @@ export function KanbanView({
 
             {/* Filters toggle button */}
             <button
+              ref={filtersButtonRef}
               type="button"
               onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
               className={`inline-flex items-center gap-1.5 h-8.5 px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 filtersOpen || activeFilterCount > 0
                   ? 'border-[var(--primary)] bg-[var(--primary)]/10 text-app-primary'
@@ -507,6 +600,12 @@ export function KanbanView({
                 <option value="createdAt">Data de criação</option>
               </select>
             </div>
+
+            {sortBy !== 'manual' && (
+              <span className="hidden xl:inline-flex items-center text-[11px] text-app-muted whitespace-nowrap">
+                Reordenação manual disponível em &ldquo;Ordem manual&rdquo;
+              </span>
+            )}
 
             {hasAnyFilter && (
               <button
@@ -606,7 +705,7 @@ export function KanbanView({
               <span className="block font-medium text-app-muted mb-1.5">Etiquetas</span>
               <div className="flex flex-wrap gap-1.5">
                 {tags.map((tg) => {
-                  const active = filters.tags.includes(tg.name);
+                  const active = hasTag(filters.tags, tg.name);
                   return (
                     <button
                       key={tg.name}
@@ -763,6 +862,7 @@ export function KanbanView({
                           setDraggingColId(col.id);
                           setDraggingTaskId(null);
                           e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', col.id);
                         }}
                         onDragEnd={() => {
                           setDraggingColId(null);
@@ -788,7 +888,11 @@ export function KanbanView({
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') e.currentTarget.blur();
-                            if (e.key === 'Escape') setEditingColId(null);
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingColId(null);
+                            }
                           }}
                           className="flex-1 min-w-0 rounded border border-[var(--primary)] bg-app-card px-2 py-0.5 text-sm font-semibold text-app-fg"
                         />
@@ -834,16 +938,23 @@ export function KanbanView({
                       <div className="relative">
                         <button
                           type="button"
+                          data-col-menu-trigger={col.id}
                           onClick={() =>
                             setOpenColMenuId((cur) => (cur === col.id ? null : col.id))
                           }
                           className="p-1.5 rounded-md text-app-muted hover:text-app-fg hover:bg-app-card/80 transition-colors"
                           aria-label={`Opções da coluna ${col.title}`}
+                          aria-haspopup="menu"
+                          aria-expanded={openColMenuId === col.id}
                         >
                           <MoreHorizontal className="w-3.5 h-3.5" />
                         </button>
                         {openColMenuId === col.id && (
-                          <div className="absolute right-0 mt-1 w-52 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40">
+                          <div
+                            role="menu"
+                            data-dropdown-open="true"
+                            className="absolute right-0 mt-1 w-52 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40"
+                          >
                             <button
                               type="button"
                               onClick={() => {
@@ -997,10 +1108,14 @@ export function KanbanView({
                                 if (draggingColId) return;
                                 e.preventDefault();
                                 e.stopPropagation();
+                                setDropColId(col.id);
+                                if (sortBy !== 'manual') {
+                                  setDropTaskTarget(null);
+                                  return;
+                                }
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 const pos =
                                   e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                                setDropColId(col.id);
                                 setDropTaskTarget({
                                   columnId: col.id,
                                   taskId: task.id,
@@ -1030,19 +1145,30 @@ export function KanbanView({
                                 >
                                   <button
                                     type="button"
+                                    data-card-menu-trigger={task.id}
                                     onClick={() =>
                                       setOpenCardMenuId((cur) =>
                                         cur === task.id ? null : task.id
                                       )
                                     }
-                                    className="p-1 rounded text-app-muted hover:text-app-fg hover:bg-app-subtle opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                    className={`p-1 rounded text-app-muted hover:text-app-fg hover:bg-app-subtle focus:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity ${
+                                      openCardMenuId === task.id
+                                        ? 'opacity-100'
+                                        : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100'
+                                    }`}
                                     aria-label={`Ações para ${task.title}`}
+                                    aria-haspopup="menu"
+                                    aria-expanded={openCardMenuId === task.id}
                                   >
                                     <MoreHorizontal className="w-4 h-4" />
                                   </button>
 
                                   {openCardMenuId === task.id && (
-                                    <div className="absolute right-0 mt-1 w-44 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40">
+                                    <div
+                                      role="menu"
+                                      data-dropdown-open="true"
+                                      className="absolute right-0 mt-1 w-44 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40"
+                                    >
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -1261,20 +1387,24 @@ export function KanbanView({
       />
 
       {/* Safe delete column */}
-      <DeleteColumnDialog
-        column={colToDelete}
-        taskCount={
-          colToDelete
-            ? tasks.filter((t) => !t.isArchived && t.columnId === colToDelete.id).length
-            : 0
-        }
-        otherColumns={sortedColumns.filter((c) => c.id !== colToDelete?.id)}
-        onCancel={() => setColToDelete(null)}
-        onConfirm={(strategy) => {
-          if (colToDelete) onDeleteColumn(colToDelete.id, strategy);
-          setColToDelete(null);
-        }}
-      />
+      {(() => {
+        const counts = colToDelete
+          ? getColumnTaskCounts(tasks, colToDelete.id)
+          : { activeCount: 0, archivedCount: 0, totalCount: 0 };
+        return (
+          <DeleteColumnDialog
+            column={colToDelete}
+            taskCount={counts.activeCount}
+            archivedCount={counts.archivedCount}
+            otherColumns={sortedColumns.filter((c) => c.id !== colToDelete?.id)}
+            onCancel={() => setColToDelete(null)}
+            onConfirm={(strategy) => {
+              if (colToDelete) onDeleteColumn(colToDelete.id, strategy);
+              setColToDelete(null);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

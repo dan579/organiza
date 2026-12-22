@@ -1,13 +1,16 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   ArchiveRestore,
+  Check,
   Download,
   Moon,
+  Pencil,
   Plus,
   RotateCcw,
   Sun,
   Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   KanbanColumn,
@@ -16,6 +19,7 @@ import {
   Task,
   ThemeMode,
 } from '../types';
+import { normalizeTagLabel } from '../utils/boardOps';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface SettingsViewProps {
@@ -28,6 +32,7 @@ interface SettingsViewProps {
   onSetCompletionColumn: (columnId: string) => void;
   onSetTheme: (theme: ThemeMode) => void;
   onEnsureTag: (name: string, color?: string) => void;
+  onRenameTag: (oldName: string, newName: string, newColor?: string) => void;
   onDeleteTag: (name: string) => void;
   onRestoreTask: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
@@ -45,6 +50,7 @@ export function SettingsView({
   onSetCompletionColumn,
   onSetTheme,
   onEnsureTag,
+  onRenameTag,
   onDeleteTag,
   onRestoreTask,
   onDeleteTask,
@@ -57,10 +63,26 @@ export function SettingsView({
   }, [boardName]);
   const [newTagName, setNewTagName] = useState('');
   const [newTagColor, setNewTagColor] = useState(TAG_PALETTE[0]);
+  const [editingTagName, setEditingTagName] = useState<string | null>(null);
+  const [editTagDraft, setEditTagDraft] = useState('');
+  const [editTagColor, setEditTagColor] = useState(TAG_PALETTE[0]);
   const [tagToDelete, setTagToDelete] = useState<string | null>(null);
   const [archivedToDelete, setArchivedToDelete] = useState<Task | null>(null);
 
-  const archivedTasks = tasks.filter((t) => t.isArchived);
+  const archivedTasks = useMemo(() => tasks.filter((t) => t.isArchived), [tasks]);
+  const tagUsageMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const task of tasks) {
+      const seen = new Set<string>();
+      for (const raw of task.tags) {
+        const key = normalizeTagLabel(raw).toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [tasks]);
   const completionCol = columns.find((c) => c.isCompletion);
 
   const handleSaveName = (e: FormEvent) => {
@@ -73,6 +95,25 @@ export function SettingsView({
     if (!newTagName.trim()) return;
     onEnsureTag(newTagName.trim(), newTagColor);
     setNewTagName('');
+  };
+
+  const handleStartEditTag = (tg: TagDefinition) => {
+    setEditingTagName(tg.name);
+    setEditTagDraft(tg.name);
+    setEditTagColor(tg.color);
+  };
+
+  const handleCancelEditTag = () => {
+    setEditingTagName(null);
+    setEditTagDraft('');
+  };
+
+  const handleSaveEditTag = (oldName: string) => {
+    const cleaned = normalizeTagLabel(editTagDraft);
+    if (!cleaned) return;
+    onRenameTag(oldName, cleaned, editTagColor);
+    setEditingTagName(null);
+    setEditTagDraft('');
   };
 
   return (
@@ -220,30 +261,102 @@ export function SettingsView({
           ) : (
             <ul className="divide-y divide-[var(--border)]">
               {tags.map((tg) => {
-                const usage = tasks.filter((t) => t.tags.includes(tg.name)).length;
+                const usage = tagUsageMap.get(normalizeTagLabel(tg.name).toLowerCase()) ?? 0;
+                const isEditing = editingTagName === tg.name;
                 return (
                   <li
                     key={tg.name}
-                    className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: tg.color }}
-                      />
-                      <span className="font-medium text-app-fg truncate">{tg.name}</span>
-                      <span className="text-xs text-app-muted tabular-nums">
-                        {usage} {usage === 1 ? 'tarefa' : 'tarefas'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setTagToDelete(tg.name)}
-                      className="p-1.5 rounded-md text-app-muted hover:text-[var(--destructive-text)] hover:bg-app-subtle"
-                      aria-label={`Excluir etiqueta ${tg.name}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {isEditing ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSaveEditTag(tg.name);
+                        }}
+                        className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0"
+                      >
+                        <input
+                          type="text"
+                          value={editTagDraft}
+                          autoFocus
+                          onChange={(e) => setEditTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleCancelEditTag();
+                            }
+                          }}
+                          aria-label={`Novo nome para etiqueta ${tg.name}`}
+                          className="flex-1 min-w-[140px] h-8 rounded-lg border border-[var(--primary)] bg-app-bg px-2.5 text-sm text-app-fg"
+                        />
+                        <div className="flex items-center gap-1">
+                          {TAG_PALETTE.map((color) => (
+                            <button
+                              key={color}
+                              type="button"
+                              onClick={() => setEditTagColor(color)}
+                              className={`w-5 h-5 rounded-full transition-transform ${
+                                editTagColor === color
+                                  ? 'ring-2 ring-offset-1 ring-[var(--primary)] scale-110'
+                                  : ''
+                              }`}
+                              style={{ backgroundColor: color }}
+                              aria-label={`Selecionar cor ${color}`}
+                            />
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="submit"
+                            className="p-1.5 rounded-md text-white bg-app-primary"
+                            aria-label="Salvar etiqueta"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelEditTag}
+                            className="p-1.5 rounded-md border border-app text-app-muted hover:text-app-fg hover:bg-app-subtle"
+                            aria-label="Cancelar edição da etiqueta"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: tg.color }}
+                          />
+                          <span className="font-medium text-app-fg truncate">{tg.name}</span>
+                          <span className="text-xs text-app-muted tabular-nums">
+                            {usage} {usage === 1 ? 'tarefa' : 'tarefas'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditTag(tg)}
+                            className="p-1.5 rounded-md text-app-muted hover:text-app-fg hover:bg-app-subtle"
+                            aria-label={`Renomear etiqueta ${tg.name}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTagToDelete(tg.name)}
+                            className="p-1.5 rounded-md text-app-muted hover:text-[var(--destructive-text)] hover:bg-app-subtle"
+                            aria-label={`Excluir etiqueta ${tg.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </li>
                 );
               })}

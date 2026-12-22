@@ -1,13 +1,8 @@
 import { useMemo } from 'react';
 import { ArrowRight, Calendar, Clock, Plus } from 'lucide-react';
 import { KanbanColumn, NavPage, PRIORITY_META, TagDefinition, Task } from '../types';
-import {
-  formatDateTime,
-  formatShortDate,
-  isDueToday,
-  isDueWithinDays,
-  isTaskOverdue,
-} from '../utils/date';
+import { formatDateTime, formatShortDate } from '../utils/date';
+import { computeOverviewStats } from '../utils/overview';
 import { PriorityIndicator, TagText } from './PriorityIndicator';
 
 interface OverviewViewProps {
@@ -29,63 +24,20 @@ export function OverviewView({
   onOpenTask,
   onOpenCreateTask,
 }: OverviewViewProps) {
-  const sortedColumns = useMemo(
-    () => [...columns].sort((a, b) => a.position - b.position),
-    [columns]
-  );
-  const columnMap = useMemo(
-    () => new Map(sortedColumns.map((c) => [c.id, c])),
-    [sortedColumns]
-  );
-
-  const activeTasks = useMemo(() => tasks.filter((t) => !t.isArchived), [tasks]);
-  const completedTasks = useMemo(
-    () => activeTasks.filter((t) => columnMap.get(t.columnId)?.isCompletion),
-    [activeTasks, columnMap]
-  );
-  const openTasks = useMemo(
-    () => activeTasks.filter((t) => !columnMap.get(t.columnId)?.isCompletion),
-    [activeTasks, columnMap]
-  );
-  const overdueTasks = useMemo(
-    () => openTasks.filter((t) => isTaskOverdue(t.dueDate, false)),
-    [openTasks]
-  );
-  const dueSoonTasks = useMemo(
-    () =>
-      openTasks
-        .filter((t) => isDueToday(t.dueDate) || isDueWithinDays(t.dueDate, 7))
-        .sort((a, b) => (a.dueDate ?? '').localeCompare(b.dueDate ?? '')),
-    [openTasks]
-  );
-
-  const completionRate =
-    activeTasks.length === 0
-      ? 0
-      : Math.round((completedTasks.length / activeTasks.length) * 100);
-
-  const recentEvents = useMemo(() => {
-    const all = activeTasks.flatMap((task) =>
-      task.history.map((h) => ({
-        ...h,
-        taskId: task.id,
-        taskTitle: task.title,
-      }))
-    );
-    return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8);
-  }, [activeTasks]);
-
-  const attentionList = useMemo(() => {
-    const combined = [...overdueTasks, ...dueSoonTasks];
-    const seen = new Set<string>();
-    return combined
-      .filter((t) => {
-        if (seen.has(t.id)) return false;
-        seen.add(t.id);
-        return true;
-      })
-      .slice(0, 6);
-  }, [overdueTasks, dueSoonTasks]);
+  const {
+    sortedColumns,
+    columnMap,
+    activeCount,
+    openCount,
+    completionRate,
+    overdueCount,
+    dueSoonCount,
+    overdueIds,
+    columnCounts,
+    priorityCounts,
+    attentionList,
+    recentEvents,
+  } = useMemo(() => computeOverviewStats(columns, tasks), [columns, tasks]);
 
   return (
     <div className="h-full overflow-y-auto app-scroll bg-app-bg">
@@ -125,10 +77,10 @@ export function OverviewView({
           <div className="rounded-xl bg-app-card border border-app p-5">
             <p className="text-xs font-medium text-app-muted">Tarefas ativas</p>
             <p className="mt-2 font-display text-3xl font-semibold text-app-fg tabular-nums">
-              {activeTasks.length}
+              {activeCount}
             </p>
             <p className="mt-1 text-xs text-app-muted tabular-nums">
-              {openTasks.length} em aberto
+              {openCount} em aberto
             </p>
           </div>
 
@@ -153,13 +105,13 @@ export function OverviewView({
             <p
               className="mt-2 font-display text-3xl font-semibold tabular-nums"
               style={{
-                color: overdueTasks.length > 0 ? 'var(--destructive-text)' : 'var(--foreground)',
+                color: overdueCount > 0 ? 'var(--destructive-text)' : 'var(--foreground)',
               }}
             >
-              {overdueTasks.length}
+              {overdueCount}
             </p>
             <p className="mt-1 text-xs text-app-muted">
-              {overdueTasks.length === 0 ? 'Tudo em dia' : 'Requerem atenção'}
+              {overdueCount === 0 ? 'Tudo em dia' : 'Requerem atenção'}
             </p>
           </div>
 
@@ -169,7 +121,7 @@ export function OverviewView({
               className="mt-2 font-display text-3xl font-semibold tabular-nums"
               style={{ color: 'var(--primary)' }}
             >
-              {dueSoonTasks.length}
+              {dueSoonCount}
             </p>
             <p className="mt-1 text-xs text-app-muted">Com vencimento próximo</p>
           </div>
@@ -196,7 +148,7 @@ export function OverviewView({
             ) : (
               <ul className="divide-y divide-[var(--border)]">
                 {attentionList.map((task) => {
-                  const overdue = isTaskOverdue(task.dueDate, false);
+                  const overdue = overdueIds.has(task.id);
                   const col = columnMap.get(task.columnId);
                   return (
                     <li key={task.id}>
@@ -251,9 +203,9 @@ export function OverviewView({
             </div>
             <div className="p-5 space-y-4">
               {sortedColumns.map((col) => {
-                const count = activeTasks.filter((t) => t.columnId === col.id).length;
+                const count = columnCounts.get(col.id) ?? 0;
                 const pct =
-                  activeTasks.length === 0 ? 0 : Math.round((count / activeTasks.length) * 100);
+                  activeCount === 0 ? 0 : Math.round((count / activeCount) * 100);
                 return (
                   <div key={col.id} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
@@ -282,7 +234,7 @@ export function OverviewView({
                 <p className="text-xs font-medium text-app-muted mb-2.5">Prioridades em aberto</p>
                 <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                   {(['urgente', 'alta', 'media', 'baixa'] as const).map((p) => {
-                    const count = openTasks.filter((t) => t.priority === p).length;
+                    const count = priorityCounts[p];
                     return (
                       <div key={p} className="flex items-center justify-between">
                         <span style={{ color: PRIORITY_META[p].textColor }} className="font-medium">

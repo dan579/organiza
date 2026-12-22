@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOrganizaStore } from './hooks/useOrganizaStore';
 import { NavPage, ToastMessage } from './types';
+import { activeDialogStack, hasOpenMenuInDocument, shouldIgnoreGlobalShortcut } from './utils/a11y';
+import { MutationResult } from './utils/boardOps';
 import { createId, isTaskOverdue } from './utils/date';
-import { buildExportPayload } from './utils/storage';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { StorageNoticeBar } from './components/StorageNoticeBar';
@@ -17,38 +18,57 @@ import { HelpModal } from './components/HelpModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastContainer } from './components/ToastContainer';
 
-function BoardSkeleton() {
-  return (
-    <div className="p-6 flex gap-4 h-full overflow-hidden bg-app-bg" aria-busy="true" aria-label="Carregando quadro">
-      {[0, 1, 2, 3].map((col) => (
-        <div
-          key={col}
-          className="w-[300px] shrink-0 rounded-xl bg-app-column border border-app p-3.5 space-y-3"
-        >
-          <div className="h-4 w-28 rounded bg-app-subtle animate-pulse" />
-          {[0, 1, 2].map((card) => (
-            <div
-              key={card}
-              className="rounded-lg bg-app-card border border-app p-4 space-y-2.5"
-            >
-              <div className="h-3.5 w-4/5 rounded bg-app-subtle animate-pulse" />
-              <div className="h-3 w-full rounded bg-app-subtle animate-pulse" />
-              <div className="h-3 w-1/2 rounded bg-app-subtle animate-pulse" />
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export default function App() {
-  const store = useOrganizaStore();
-  const { state } = store;
+  const {
+    state,
+    currentUser,
+    preferences,
+    storageError,
+    storageStatus,
+    storageWarnings,
+    canPersist,
+    backupAvailable,
+    saveFailed,
+    externalConflict,
+    dismissStorageError,
+    dismissStorageWarnings,
+    exportPayload,
+    restoreFromBackup,
+    acceptExternalChanges,
+    keepLocalChanges,
+    setTheme,
+    toggleTheme,
+    toggleSidebar,
+    setBoardName,
+    resetDemoData,
+    ensureTag,
+    renameTag,
+    deleteTag,
+    addColumn,
+    renameColumn,
+    toggleColumnCollapsed,
+    setCompletionColumn,
+    reorderColumn,
+    moveColumnStep,
+    deleteColumn,
+    createTask,
+    updateTask,
+    moveTask,
+    duplicateTask,
+    archiveTask,
+    restoreTask,
+    deleteTask,
+    addChecklistItem,
+    toggleChecklistItem,
+    updateChecklistItem,
+    deleteChecklistItem,
+    addComment,
+    updateComment,
+    deleteComment,
+  } = useOrganizaStore();
 
   const [activePage, setActivePage] = useState<NavPage>('board');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createDefaultColId, setCreateDefaultColId] = useState('');
@@ -60,11 +80,6 @@ export default function App() {
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setIsLoading(false), 220);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
     const id = createId('toast');
@@ -78,6 +93,32 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const notifyMutation = useCallback(
+    <T,>(
+      result: MutationResult<T>,
+      successMessage: string,
+      options: { successType?: ToastMessage['type']; notifyNoop?: boolean } = {}
+    ) => {
+      const { successType = 'success', notifyNoop = false } = options;
+      if (result.status === 'failed') {
+        pushToast('error', result.reason ?? 'Não foi possível concluir a operação.');
+        return;
+      }
+      if (result.status === 'noop') {
+        if (notifyNoop && result.reason) {
+          pushToast('info', result.reason);
+        }
+        return;
+      }
+      if (!result.persisted) {
+        pushToast('info', `${successMessage} Alteração mantida apenas em memória.`);
+        return;
+      }
+      pushToast(successType, successMessage);
+    },
+    [pushToast]
+  );
+
   const openCreateTask = useCallback(
     (columnId?: string) => {
       setCreateDefaultColId(columnId || state.columns[0]?.id || '');
@@ -89,26 +130,37 @@ export default function App() {
   // Keyboard shortcuts ('n' new task, '/' global search)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      const isTyping =
-        target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable;
-      if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const hasOpenModalOrDrawer =
+        mobileMenuOpen ||
+        createModalOpen ||
+        Boolean(selectedTaskId) ||
+        helpOpen ||
+        resetConfirmOpen ||
+        restoreBackupConfirmOpen ||
+        keepLocalConfirmOpen ||
+        activeDialogStack.size() > 0 ||
+        Boolean(document.querySelector('[aria-modal="true"]'));
+
+      if (
+        shouldIgnoreGlobalShortcut({
+          key: e.key,
+          targetTagName: target?.tagName ?? null,
+          isContentEditable: Boolean(target?.isContentEditable),
+          defaultPrevented: e.defaultPrevented,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          hasOpenModalOrDrawer,
+          hasOpenMenu: hasOpenMenuInDocument(),
+        })
+      ) {
+        return;
+      }
 
       if (e.key === 'n' || e.key === 'N') {
-        if (
-          !createModalOpen &&
-          !selectedTaskId &&
-          !helpOpen &&
-          !resetConfirmOpen &&
-          !restoreBackupConfirmOpen &&
-          !keepLocalConfirmOpen
-        ) {
-          e.preventDefault();
-          openCreateTask();
-        }
+        e.preventDefault();
+        openCreateTask();
       } else if (e.key === '/') {
         e.preventDefault();
         globalSearchRef.current?.focus();
@@ -117,6 +169,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    mobileMenuOpen,
     createModalOpen,
     selectedTaskId,
     helpOpen,
@@ -143,7 +196,7 @@ export default function App() {
 
   const handleExportJSON = useCallback(() => {
     try {
-      const payload = buildExportPayload(state);
+      const payload = exportPayload(state);
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json',
       });
@@ -157,63 +210,85 @@ export default function App() {
     } catch {
       pushToast('error', 'Não foi possível exportar os dados.');
     }
-  }, [state, pushToast]);
+  }, [exportPayload, state, pushToast]);
 
   const handleCreateTask = useCallback(
-    (input: Parameters<typeof store.createTask>[0]) => {
-      const created = store.createTask(input);
-      if (created) {
-        pushToast('success', 'Tarefa criada com sucesso.');
-      } else {
-        pushToast('error', 'Verifique o título da tarefa e tente novamente.');
-      }
+    (input: Parameters<typeof createTask>[0]) => {
+      const result = createTask(input);
+      notifyMutation(result, 'Tarefa criada com sucesso.');
     },
-    [store, pushToast]
+    [createTask, notifyMutation]
   );
 
   const handleDeleteTask = useCallback(
     (taskId: string) => {
-      store.deleteTask(taskId);
-      if (selectedTaskId === taskId) setSelectedTaskId(null);
-      pushToast('info', 'Tarefa excluída.');
+      const result = deleteTask(taskId);
+      if (result.changed && selectedTaskId === taskId) {
+        setSelectedTaskId(null);
+      }
+      notifyMutation(result, 'Tarefa excluída.', { successType: 'info' });
     },
-    [store, selectedTaskId, pushToast]
+    [deleteTask, selectedTaskId, notifyMutation]
   );
 
   const handleArchiveTask = useCallback(
     (taskId: string) => {
-      store.archiveTask(taskId);
-      pushToast('info', 'Tarefa arquivada.');
+      const result = archiveTask(taskId);
+      notifyMutation(result, 'Tarefa arquivada.', { successType: 'info', notifyNoop: true });
     },
-    [store, pushToast]
+    [archiveTask, notifyMutation]
   );
 
   const handleRestoreTask = useCallback(
     (taskId: string) => {
-      store.restoreTask(taskId);
-      pushToast('success', 'Tarefa restaurada para o quadro.');
+      const result = restoreTask(taskId);
+      notifyMutation(result, 'Tarefa restaurada para o quadro.', { notifyNoop: true });
     },
-    [store, pushToast]
+    [restoreTask, notifyMutation]
   );
 
   const handleDuplicateTask = useCallback(
     (taskId: string) => {
-      store.duplicateTask(taskId);
-      pushToast('success', 'Tarefa duplicada.');
+      const result = duplicateTask(taskId);
+      notifyMutation(result, 'Tarefa duplicada.');
     },
-    [store, pushToast]
+    [duplicateTask, notifyMutation]
   );
 
-  const handleResetDemo = useCallback(() => {
-    store.resetDemoData();
-    setSelectedTaskId(null);
-    setResetConfirmOpen(false);
-    pushToast('success', 'Dados iniciais de demonstração restaurados.');
-  }, [store, pushToast]);
+  const handleMoveTask = useCallback(
+    (taskId: string, targetColumnId: string, targetIndex?: number) => {
+      const result = moveTask(taskId, targetColumnId, targetIndex);
+      if (result.status === 'failed') {
+        pushToast('error', result.reason ?? 'Não foi possível mover a tarefa.');
+      }
+    },
+    [moveTask, pushToast]
+  );
 
-  const handleConfirmRestoreBackup = useCallback(() => {
+  const handleResetDemo = useCallback(async () => {
+    setResetConfirmOpen(false);
+    const result = await resetDemoData();
+    if (result.status === 'applied' && result.persisted) {
+      setSelectedTaskId(null);
+      if (result.backupError) {
+        pushToast(
+          'info',
+          'Dados iniciais restaurados, mas não foi possível criar o backup anterior.'
+        );
+      } else {
+        pushToast('success', 'Dados iniciais de demonstração restaurados.');
+      }
+    } else {
+      pushToast(
+        'error',
+        result.reason ?? 'Não foi possível restaurar os dados iniciais de demonstração.'
+      );
+    }
+  }, [resetDemoData, pushToast]);
+
+  const handleConfirmRestoreBackup = useCallback(async () => {
     setRestoreBackupConfirmOpen(false);
-    const result = store.restoreFromBackup();
+    const result = await restoreFromBackup();
     if (result.ok) {
       setSelectedTaskId(null);
       pushToast(
@@ -225,113 +300,137 @@ export default function App() {
     } else {
       pushToast('error', result.error ?? 'Não foi possível restaurar o backup.');
     }
-  }, [store, pushToast]);
+  }, [restoreFromBackup, pushToast]);
 
-  const handleAcceptExternalChanges = useCallback(() => {
-    const ok = store.acceptExternalChanges();
-    if (ok) {
+  const handleAcceptExternalChanges = useCallback(async () => {
+    const result = await acceptExternalChanges();
+    if (result.ok) {
       setSelectedTaskId(null);
       pushToast('info', 'Quadro atualizado com a versão da outra aba.');
     } else {
-      pushToast('error', 'Não foi possível aplicar os dados da outra aba.');
+      pushToast('error', result.error ?? 'Não foi possível aplicar os dados da outra aba.');
     }
-  }, [store, pushToast]);
+  }, [acceptExternalChanges, pushToast]);
 
-  const handleConfirmKeepLocalChanges = useCallback(() => {
+  const handleConfirmKeepLocalChanges = useCallback(async () => {
     setKeepLocalConfirmOpen(false);
-    const ok = store.keepLocalChanges();
-    if (ok) {
+    const result = await keepLocalChanges();
+    if (result.ok) {
       pushToast('success', 'Alterações desta aba salvas. Uma cópia anterior foi preservada.');
     } else {
-      pushToast('error', 'Não foi possível salvar as alterações desta aba.');
+      pushToast('error', result.error ?? 'Não foi possível salvar as alterações desta aba.');
     }
-  }, [store, pushToast]);
+  }, [keepLocalChanges, pushToast]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-app-bg text-app-fg">
       <Sidebar
+        currentUser={currentUser}
         activePage={activePage}
         onSelectPage={setActivePage}
-        collapsed={state.sidebarCollapsed}
-        onToggleCollapse={store.toggleSidebar}
+        collapsed={preferences.sidebarCollapsed}
+        onToggleCollapse={toggleSidebar}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        theme={state.theme}
-        onToggleTheme={store.toggleTheme}
+        theme={preferences.theme}
+        onToggleTheme={toggleTheme}
         onOpenHelp={() => setHelpOpen(true)}
         overdueCount={overdueCount}
       />
 
       <div className="flex-1 min-w-0 flex flex-col h-full">
         <TopBar
+          currentUser={currentUser}
           activePage={activePage}
           tasks={state.tasks}
           columns={state.columns}
-          theme={state.theme}
+          theme={preferences.theme}
           globalSearchRef={globalSearchRef}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenCreateTask={() => openCreateTask()}
           onOpenTask={(id) => setSelectedTaskId(id)}
           onNavigate={setActivePage}
-          onToggleTheme={store.toggleTheme}
+          onToggleTheme={toggleTheme}
           onResetDemo={() => setResetConfirmOpen(true)}
         />
 
         <StorageNoticeBar
-          storageStatus={store.storageStatus}
-          storageWarnings={store.storageWarnings}
-          storageError={store.storageError}
-          canPersist={store.canPersist}
-          saveFailed={store.saveFailed}
-          backupAvailable={store.backupAvailable}
-          externalConflict={store.externalConflict}
+          storageStatus={storageStatus}
+          storageWarnings={storageWarnings}
+          storageError={storageError}
+          canPersist={canPersist}
+          saveFailed={saveFailed}
+          backupAvailable={backupAvailable}
+          externalConflict={externalConflict}
           onRequestRestoreBackup={() => setRestoreBackupConfirmOpen(true)}
           onAcceptExternalChanges={handleAcceptExternalChanges}
           onRequestKeepLocalChanges={() => setKeepLocalConfirmOpen(true)}
           onExportJSON={handleExportJSON}
           onRequestResetDemo={() => setResetConfirmOpen(true)}
-          onDismissError={store.dismissStorageError}
-          onDismissWarnings={store.dismissStorageWarnings}
+          onDismissError={dismissStorageError}
+          onDismissWarnings={dismissStorageWarnings}
         />
 
         <main className="flex-1 min-h-0 overflow-hidden">
-          {isLoading ? (
-            <BoardSkeleton />
-          ) : activePage === 'board' ? (
+          {activePage === 'board' ? (
             <KanbanView
               boardName={state.boardName}
               columns={state.columns}
               tasks={state.tasks}
               tags={state.tags}
               onRenameBoard={(name) => {
-                store.setBoardName(name);
-                pushToast('success', 'Nome do quadro atualizado.');
+                const result = setBoardName(name);
+                notifyMutation(result, 'Nome do quadro atualizado.');
               }}
               onOpenCreateTask={openCreateTask}
               onOpenTask={(id) => setSelectedTaskId(id)}
-              onMoveTask={store.moveTask}
+              onMoveTask={handleMoveTask}
               onDuplicateTask={handleDuplicateTask}
               onArchiveTask={handleArchiveTask}
               onDeleteTask={handleDeleteTask}
               onAddColumn={(title, isComp) => {
-                store.addColumn(title, isComp);
-                pushToast('success', `Coluna "${title}" criada.`);
+                const result = addColumn(title, isComp);
+                notifyMutation(result, `Coluna "${result.data?.title ?? title.trim()}" criada.`);
               }}
-              onRenameColumn={store.renameColumn}
-              onToggleColumnCollapse={store.toggleColumnCollapsed}
+              onRenameColumn={(id, newTitle) => {
+                const result = renameColumn(id, newTitle);
+                if (result.status === 'failed') {
+                  pushToast('error', result.reason ?? 'Não foi possível renomear a coluna.');
+                }
+              }}
+              onToggleColumnCollapse={(id) => {
+                const result = toggleColumnCollapsed(id);
+                if (result.status === 'failed') {
+                  pushToast('error', result.reason ?? 'Não foi possível recolher a coluna.');
+                }
+              }}
               onSetCompletionColumn={(id) => {
-                store.setCompletionColumn(id);
-                pushToast('info', 'Coluna de conclusão atualizada.');
+                const result = setCompletionColumn(id);
+                notifyMutation(result, 'Coluna de conclusão atualizada.', {
+                  successType: 'info',
+                  notifyNoop: true,
+                });
               }}
-              onReorderColumn={store.reorderColumn}
-              onMoveColumnStep={store.moveColumnStep}
+              onReorderColumn={(sourceId, targetId) => {
+                const result = reorderColumn(sourceId, targetId);
+                if (result.status === 'failed') {
+                  pushToast('error', result.reason ?? 'Não foi possível reordenar as colunas.');
+                }
+              }}
+              onMoveColumnStep={(colId, dir) => {
+                const result = moveColumnStep(colId, dir);
+                if (result.status === 'failed') {
+                  pushToast('error', result.reason ?? 'Não foi possível mover a coluna.');
+                }
+              }}
               onDeleteColumn={(id, strategy) => {
-                store.deleteColumn(id, strategy);
-                pushToast(
-                  'info',
+                const result = deleteColumn(id, strategy);
+                notifyMutation(
+                  result,
                   strategy.action === 'move'
                     ? 'Coluna excluída e tarefas realocadas.'
-                    : 'Coluna excluída e tarefas arquivadas.'
+                    : 'Coluna excluída e tarefas arquivadas.',
+                  { successType: 'info' }
                 );
               }}
               onGoToSettings={() => setActivePage('settings')}
@@ -355,8 +454,13 @@ export default function App() {
               tags={state.tags}
               onOpenTask={(id) => setSelectedTaskId(id)}
               onOpenCreateTask={() => openCreateTask()}
-              onMoveTask={(id, colId) => store.moveTask(id, colId)}
-              onUpdateTask={(id, patch) => store.updateTask(id, patch)}
+              onMoveTask={(id, colId) => handleMoveTask(id, colId)}
+              onUpdateTask={(id, patch) => {
+                const result = updateTask(id, patch);
+                if (result.status === 'failed') {
+                  pushToast('error', result.reason ?? 'Não foi possível atualizar a tarefa.');
+                }
+              }}
               onArchiveTask={handleArchiveTask}
               onRestoreTask={handleRestoreTask}
               onDeleteTask={handleDeleteTask}
@@ -373,23 +477,33 @@ export default function App() {
               columns={state.columns}
               tasks={state.tasks}
               tags={state.tags}
-              theme={state.theme}
+              theme={preferences.theme}
               onSetBoardName={(name) => {
-                store.setBoardName(name);
-                pushToast('success', 'Nome do quadro atualizado.');
+                const result = setBoardName(name);
+                notifyMutation(result, 'Nome do quadro atualizado.');
               }}
               onSetCompletionColumn={(id) => {
-                store.setCompletionColumn(id);
-                pushToast('success', 'Coluna de conclusão atualizada.');
+                const result = setCompletionColumn(id);
+                notifyMutation(result, 'Coluna de conclusão atualizada.', { notifyNoop: true });
               }}
-              onSetTheme={store.setTheme}
+              onSetTheme={setTheme}
               onEnsureTag={(name, color) => {
-                store.ensureTag(name, color);
-                pushToast('success', `Etiqueta "${name}" adicionada.`);
+                const result = ensureTag(name, color);
+                notifyMutation(result, `Etiqueta "${result.data ?? name.trim()}" adicionada.`, {
+                  notifyNoop: true,
+                });
+              }}
+              onRenameTag={(oldName, newName, newColor) => {
+                const result = renameTag(oldName, newName, newColor);
+                notifyMutation(result, `Etiqueta atualizada para "${result.data ?? newName.trim()}".`, {
+                  notifyNoop: true,
+                });
               }}
               onDeleteTag={(name) => {
-                store.deleteTag(name);
-                pushToast('info', `Etiqueta "${name}" removida.`);
+                const result = deleteTag(name);
+                notifyMutation(result, `Etiqueta "${result.data ?? name.trim()}" removida.`, {
+                  successType: 'info',
+                });
               }}
               onRestoreTask={handleRestoreTask}
               onDeleteTask={handleDeleteTask}
@@ -410,23 +524,64 @@ export default function App() {
       />
 
       <TaskDetailModal
+        currentUser={currentUser}
         task={selectedTask}
         columns={state.columns}
         tags={state.tags}
         onClose={() => setSelectedTaskId(null)}
-        onUpdateTask={store.updateTask}
-        onMoveTask={(id, colId) => store.moveTask(id, colId)}
+        onUpdateTask={(id, patch) => {
+          const result = updateTask(id, patch);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível atualizar a tarefa.');
+          }
+        }}
+        onMoveTask={(id, colId) => handleMoveTask(id, colId)}
         onDuplicateTask={handleDuplicateTask}
         onArchiveTask={handleArchiveTask}
         onRestoreTask={handleRestoreTask}
         onDeleteTask={handleDeleteTask}
-        onAddChecklistItem={store.addChecklistItem}
-        onToggleChecklistItem={store.toggleChecklistItem}
-        onUpdateChecklistItem={store.updateChecklistItem}
-        onDeleteChecklistItem={store.deleteChecklistItem}
-        onAddComment={store.addComment}
-        onUpdateComment={store.updateComment}
-        onDeleteComment={store.deleteComment}
+        onAddChecklistItem={(taskId, text) => {
+          const result = addChecklistItem(taskId, text);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível adicionar o item.');
+          }
+        }}
+        onToggleChecklistItem={(taskId, itemId) => {
+          const result = toggleChecklistItem(taskId, itemId);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível atualizar o item.');
+          }
+        }}
+        onUpdateChecklistItem={(taskId, itemId, text) => {
+          const result = updateChecklistItem(taskId, itemId, text);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível editar o item.');
+          }
+        }}
+        onDeleteChecklistItem={(taskId, itemId) => {
+          const result = deleteChecklistItem(taskId, itemId);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível remover o item.');
+          }
+        }}
+        onAddComment={(taskId, content) => {
+          const result = addComment(taskId, content);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível adicionar o comentário.');
+          }
+        }}
+        onUpdateComment={(taskId, commentId, content) => {
+          const result = updateComment(taskId, commentId, content);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível editar o comentário.');
+          }
+        }}
+        onDeleteComment={(taskId, commentId) => {
+          const result = deleteComment(taskId, commentId);
+          if (result.status === 'failed') {
+            pushToast('error', result.reason ?? 'Não foi possível excluir o comentário.');
+          }
+        }}
       />
 
       <HelpModal

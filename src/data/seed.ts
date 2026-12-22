@@ -1,5 +1,7 @@
-import { BoardState, CURRENT_USER, KanbanColumn, TagDefinition, Task } from '../types';
+import { DEMO_USER_IDENTITY, UserActorInfo } from '../identity/userIdentity';
+import { BoardState, KanbanColumn, TagDefinition, Task } from '../types';
 import { addDaysISO } from '../utils/date';
+import { generateUuid, migrateBoardIdsToUuid } from '../utils/id';
 
 export const DEFAULT_COLUMNS: KanbanColumn[] = [
   {
@@ -49,7 +51,16 @@ function hoursAgo(hours: number): string {
   return new Date(Date.now() - hours * 3600 * 1000).toISOString();
 }
 
-export function buildSeedState(): BoardState {
+export interface BuildSeedOptions {
+  /** Identidade de autoria usada nos comentários/histórico fictícios da demonstração. */
+  actor?: UserActorInfo;
+  /** Fábrica de UUID opcional para testes determinísticos. */
+  uuidFactory?: () => string;
+}
+
+export function buildSeedState(options: BuildSeedOptions = {}): BoardState {
+  const actor = options.actor ?? DEMO_USER_IDENTITY;
+  const uuidFactory = options.uuidFactory ?? generateUuid;
   const tasks: Task[] = [
     {
       id: 'task_1',
@@ -70,8 +81,8 @@ export function buildSeedState(): BoardState {
       comments: [
         {
           id: 'cm_1',
-          authorName: CURRENT_USER.name,
-          authorAvatar: CURRENT_USER.avatar,
+          authorName: actor.name,
+          authorAvatar: actor.avatar,
           content: 'Identifiquei duas assinaturas antigas que podem ser encerradas hoje ainda.',
           createdAt: hoursAgo(18),
         },
@@ -81,14 +92,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_1a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(72),
         },
         {
           id: 'hs_1b',
           type: 'priority_changed',
           message: 'Prioridade alterada de "Alta" para "Urgente".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(20),
         },
       ],
@@ -117,7 +128,7 @@ export function buildSeedState(): BoardState {
           id: 'hs_2a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(50),
         },
       ],
@@ -143,7 +154,7 @@ export function buildSeedState(): BoardState {
           id: 'hs_3a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(96),
         },
       ],
@@ -170,15 +181,15 @@ export function buildSeedState(): BoardState {
       comments: [
         {
           id: 'cm_4a',
-          authorName: CURRENT_USER.name,
-          authorAvatar: CURRENT_USER.avatar,
+          authorName: actor.name,
+          authorAvatar: actor.avatar,
           content: 'Os gráficos principais já estão prontos; falta apenas revisar a conclusão.',
           createdAt: hoursAgo(5),
         },
         {
           id: 'cm_4b',
-          authorName: CURRENT_USER.name,
-          authorAvatar: CURRENT_USER.avatar,
+          authorName: actor.name,
+          authorAvatar: actor.avatar,
           content: 'Lembrar de exportar versão em PDF antes da reunião.',
           createdAt: hoursAgo(2),
         },
@@ -188,14 +199,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_4a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(80),
         },
         {
           id: 'hs_4b',
           type: 'column_moved',
           message: 'Movida de "A fazer" para "Em andamento".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(30),
         },
       ],
@@ -224,14 +235,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_5a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(42),
         },
         {
           id: 'hs_5b',
           type: 'column_moved',
           message: 'Movida de "A fazer" para "Em andamento".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(16),
         },
       ],
@@ -260,7 +271,7 @@ export function buildSeedState(): BoardState {
           id: 'hs_6a',
           type: 'created',
           message: 'Tarefa criada na coluna "Em andamento".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(120),
         },
       ],
@@ -287,8 +298,8 @@ export function buildSeedState(): BoardState {
       comments: [
         {
           id: 'cm_7a',
-          authorName: CURRENT_USER.name,
-          authorAvatar: CURRENT_USER.avatar,
+          authorName: actor.name,
+          authorAvatar: actor.avatar,
           content: 'Fluxo de edição direta dentro do modal ficou muito prático para uso diário.',
           createdAt: hoursAgo(9),
         },
@@ -298,14 +309,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_7a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(64),
         },
         {
           id: 'hs_7b',
           type: 'column_moved',
           message: 'Movida de "Em andamento" para "Em revisão".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(12),
         },
       ],
@@ -331,7 +342,7 @@ export function buildSeedState(): BoardState {
           id: 'hs_8a',
           type: 'created',
           message: 'Tarefa criada na coluna "Em revisão".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(48),
         },
       ],
@@ -357,8 +368,8 @@ export function buildSeedState(): BoardState {
       comments: [
         {
           id: 'cm_9a',
-          authorName: CURRENT_USER.name,
-          authorAvatar: CURRENT_USER.avatar,
+          authorName: actor.name,
+          authorAvatar: actor.avatar,
           content: 'Concluído! Primeiro livro já está separado na mesa de cabeceira.',
           createdAt: hoursAgo(26),
         },
@@ -368,14 +379,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_9a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(160),
         },
         {
           id: 'hs_9b',
           type: 'column_moved',
           message: 'Movida de "Em revisão" para "Concluído".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(26),
         },
       ],
@@ -404,14 +415,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_10a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(110),
         },
         {
           id: 'hs_10b',
           type: 'column_moved',
           message: 'Movida de "Em andamento" para "Concluído".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(38),
         },
       ],
@@ -436,14 +447,14 @@ export function buildSeedState(): BoardState {
           id: 'hs_11a',
           type: 'created',
           message: 'Tarefa criada na coluna "A fazer".',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(220),
         },
         {
           id: 'hs_11b',
           type: 'archived',
           message: 'Tarefa arquivada após conclusão.',
-          actorName: CURRENT_USER.name,
+          actorName: actor.name,
           createdAt: hoursAgo(60),
         },
       ],
@@ -454,12 +465,11 @@ export function buildSeedState(): BoardState {
     },
   ];
 
-  return {
+  const rawSeed: BoardState = {
     boardName: 'Meu quadro pessoal',
     columns: DEFAULT_COLUMNS.map((c) => ({ ...c })),
     tasks,
     tags: DEFAULT_TAGS.map((t) => ({ ...t })),
-    theme: 'light',
-    sidebarCollapsed: false,
   };
+  return migrateBoardIdsToUuid(rawSeed, uuidFactory).state;
 }

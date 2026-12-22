@@ -11,10 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { ExternalStorageConflict } from '../hooks/useOrganizaStore';
-import { LoadStatus } from '../utils/storage';
+import { BoardLoadStatus } from '../repositories/BoardRepository';
 
 interface StorageNoticeBarProps {
-  storageStatus: LoadStatus;
+  storageStatus: BoardLoadStatus;
   storageWarnings: string[];
   storageError: string | null;
   canPersist: boolean;
@@ -73,6 +73,11 @@ export function StorageNoticeBar({
               <span className="font-medium">
                 As edições desta aba estão apenas em memória e não estão sendo salvas.
               </span>
+              {storageError && (
+                <span className="block mt-1 font-semibold" style={{ color: 'var(--destructive-text)' }}>
+                  {storageError}
+                </span>
+              )}
             </div>
           </div>
 

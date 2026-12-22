@@ -1,3 +1,5 @@
+import { createEntityId } from './id';
+
 export function toISODate(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -65,18 +67,37 @@ export function formatFullDate(isoDate: string): string {
   });
 }
 
-export function formatDateTime(isoDateTime: string): string {
+export function formatDateTime(isoDateTime: string, now: Date = new Date()): string {
   const d = new Date(isoDateTime);
   if (Number.isNaN(d.getTime())) return isoDateTime;
-  const now = new Date();
   const diffMs = now.getTime() - d.getTime();
-  const diffMin = Math.floor(diffMs / 60000);
+  const absDiffMs = Math.abs(diffMs);
 
-  if (diffMin < 1) return 'agora mesmo';
+  if (absDiffMs < 60_000) return 'agora mesmo';
+
+  const sameDay = d.toDateString() === now.toDateString();
+  const timeLabel = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  if (diffMs < 0) {
+    const futureMin = Math.floor(absDiffMs / 60_000);
+    if (futureMin < 60) return `em ${futureMin} min`;
+    const futureHours = Math.floor(futureMin / 60);
+    if (futureHours < 24 && sameDay) {
+      return `hoje às ${timeLabel}`;
+    }
+    return d.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  const diffMin = Math.floor(diffMs / 60_000);
   if (diffMin < 60) return `há ${diffMin} min`;
   const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24 && d.toDateString() === now.toDateString()) {
-    return `hoje às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+  if (diffHours < 24 && sameDay) {
+    return `hoje às ${timeLabel}`;
   }
   return d.toLocaleDateString('pt-BR', {
     day: '2-digit',
@@ -87,8 +108,5 @@ export function formatDateTime(isoDateTime: string): string {
 }
 
 export function createId(prefix = 'id'): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
-  }
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  return createEntityId(prefix);
 }

@@ -19,19 +19,22 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { UserIdentity } from '../identity/userIdentity';
 import {
-  CURRENT_USER,
   KanbanColumn,
   PRIORITY_META,
   TagDefinition,
   Task,
   TaskPriority,
 } from '../types';
+import { resolveTitleDraftUpdate, useDialogFocus } from '../utils/a11y';
+import { findTagDefinition, getTagColor, hasTag, normalizeTagLabel } from '../utils/boardOps';
 import { formatDateTime, formatFullDate, isTaskOverdue } from '../utils/date';
 import { UserAvatar } from './PriorityIndicator';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface TaskDetailModalProps {
+  currentUser: UserIdentity;
   task: Task | null;
   columns: KanbanColumn[];
   tags: TagDefinition[];
@@ -57,6 +60,7 @@ interface TaskDetailModalProps {
 const PRIORITIES: TaskPriority[] = ['baixa', 'media', 'alta', 'urgente'];
 
 export function TaskDetailModal({
+  currentUser,
   task,
   columns,
   tags,
@@ -81,6 +85,8 @@ export function TaskDetailModal({
   const [commentToDelete, setCommentToDelete] = useState<string | null>(null);
 
   const [titleDraft, setTitleDraft] = useState('');
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDirty, setTitleDirty] = useState(false);
   const [descDraft, setDescDraft] = useState('');
   const [editingDesc, setEditingDesc] = useState(false);
 
@@ -95,11 +101,20 @@ export function TaskDetailModal({
   const [tagInput, setTagInput] = useState('');
   const [showTagPicker, setShowTagPicker] = useState(false);
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const lastTaskIdRef = useRef<string | null>(null);
+  const skipNextTitleBlurSaveRef = useRef(false);
 
   useEffect(() => {
     if (task) {
+      lastTaskIdRef.current = task.id;
       setTitleDraft(task.title);
+      setEditingTitle(false);
+      setTitleDirty(false);
       setDescDraft(task.description);
       setEditingDesc(false);
       setMenuOpen(false);
@@ -108,6 +123,10 @@ export function TaskDetailModal({
       setNewComment('');
       setEditingCheckId(null);
       setEditingCommentId(null);
+    } else {
+      lastTaskIdRef.current = null;
+      setEditingTitle(false);
+      setTitleDirty(false);
     }
   }, [task?.id]);
 
@@ -118,30 +137,77 @@ export function TaskDetailModal({
   }, [task?.description, editingDesc]);
 
   useEffect(() => {
-    if (task) {
-      setTitleDraft(task.title);
+    if (!task) return;
+    const synced = resolveTitleDraftUpdate({
+      currentDraft: titleDraft,
+      isEditing: editingTitle,
+      isDirty: titleDirty,
+      nextTaskTitle: task.title,
+      prevTaskId: lastTaskIdRef.current,
+      nextTaskId: task.id,
+    });
+    lastTaskIdRef.current = task.id;
+    if (synced.draft !== titleDraft) setTitleDraft(synced.draft);
+    if (synced.isEditing !== editingTitle) setEditingTitle(synced.isEditing);
+    if (synced.isDirty !== titleDirty) setTitleDirty(synced.isDirty);
+  }, [task?.id, task?.title, editingTitle, titleDirty, titleDraft]);
+
+  const handleEscape = () => {
+    if (!task) return;
+    if (confirmDeleteOpen || commentToDelete) return;
+    if (menuOpen) {
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
+      return;
     }
-  }, [task?.title]);
+    if (editingTitle) {
+      skipNextTitleBlurSaveRef.current = true;
+      setTitleDraft(task.title);
+      setEditingTitle(false);
+      setTitleDirty(false);
+      titleInputRef.current?.blur();
+      return;
+    }
+    if (editingCheckId) {
+      setEditingCheckId(null);
+      setEditingCheckText('');
+      return;
+    }
+    if (editingCommentId) {
+      setEditingCommentId(null);
+      setEditingCommentText('');
+      return;
+    }
+    if (editingDesc) {
+      setDescDraft(task.description);
+      setEditingDesc(false);
+      return;
+    }
+    if (showTagPicker) {
+      setShowTagPicker(false);
+      setTagInput('');
+      return;
+    }
+    onClose();
+  };
+
+  useDialogFocus(Boolean(task), panelRef, {
+    initialFocusRef: closeBtnRef,
+    onEscape: handleEscape,
+  });
 
   useEffect(() => {
     if (!task) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !confirmDeleteOpen && !commentToDelete) {
-        onClose();
-      }
-    };
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
-    window.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onDocClick);
     return () => {
-      window.removeEventListener('keydown', onKey);
       document.removeEventListener('mousedown', onDocClick);
     };
-  }, [task, confirmDeleteOpen, commentToDelete, onClose]);
+  }, [task]);
 
   if (!task) return null;
 
@@ -154,12 +220,19 @@ export function TaskDetailModal({
   const checkPct = totalCheck === 0 ? 0 : Math.round((doneCount / totalCheck) * 100);
 
   const handleSaveTitle = () => {
+    if (skipNextTitleBlurSaveRef.current) {
+      skipNextTitleBlurSaveRef.current = false;
+      return;
+    }
     const cleaned = titleDraft.trim();
     if (cleaned && cleaned !== task.title) {
       onUpdateTask(task.id, { title: cleaned });
+      setTitleDraft(cleaned);
     } else {
       setTitleDraft(task.title);
     }
+    setEditingTitle(false);
+    setTitleDirty(false);
   };
 
   const handleSaveDesc = () => {
@@ -168,17 +241,21 @@ export function TaskDetailModal({
   };
 
   const handleToggleTag = (name: string) => {
-    const next = task.tags.includes(name)
-      ? task.tags.filter((t) => t !== name)
-      : [...task.tags, name];
+    const canonical = findTagDefinition(tags, name)?.name ?? normalizeTagLabel(name);
+    if (!canonical) return;
+    const key = canonical.toLowerCase();
+    const next = hasTag(task.tags, canonical)
+      ? task.tags.filter((t) => normalizeTagLabel(t).toLowerCase() !== key)
+      : [...task.tags, canonical];
     onUpdateTask(task.id, { tags: next });
   };
 
   const handleAddTag = () => {
-    const cleaned = tagInput.trim();
+    const cleaned = normalizeTagLabel(tagInput);
     if (!cleaned) return;
-    if (!task.tags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
-      onUpdateTask(task.id, { tags: [...task.tags, cleaned] });
+    const canonical = findTagDefinition(tags, cleaned)?.name ?? cleaned;
+    if (!hasTag(task.tags, canonical)) {
+      onUpdateTask(task.id, { tags: [...task.tags, canonical] });
     }
     setTagInput('');
   };
@@ -197,8 +274,10 @@ export function TaskDetailModal({
         onClick={onClose}
       >
         <div
+          ref={panelRef}
+          tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
-          className={`flex flex-col bg-app-card border border-app modal-shadow animate-modal-panel overflow-hidden transition-[max-width,height] duration-150 ${
+          className={`flex flex-col bg-app-card border border-app modal-shadow animate-modal-panel overflow-hidden outline-none transition-[max-width,height] duration-150 ${
             maximized
               ? 'w-full h-[100dvh] sm:h-[94vh] sm:max-w-[96vw] sm:rounded-xl'
               : 'w-full h-[96dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-4xl rounded-t-2xl sm:rounded-xl'
@@ -247,26 +326,35 @@ export function TaskDetailModal({
 
               <div ref={menuRef} className="relative">
                 <button
+                  ref={menuButtonRef}
                   type="button"
                   onClick={() => setMenuOpen((v) => !v)}
                   className="p-2 rounded-lg text-app-muted hover:text-app-fg hover:bg-app-subtle transition-colors"
                   aria-label="Mais ações da tarefa"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
                 >
                   <MoreHorizontal className="w-4 h-4" />
                 </button>
                 {menuOpen && (
-                  <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onDuplicateTask(task.id);
-                      }}
-                      className="w-full px-3.5 py-2 text-sm text-app-fg hover:bg-app-subtle flex items-center gap-2 text-left"
-                    >
-                      <Copy className="w-4 h-4 text-app-muted" />
-                      <span>Duplicar tarefa</span>
-                    </button>
+                  <div
+                    role="menu"
+                    data-dropdown-open="true"
+                    className="absolute right-0 mt-1.5 w-48 rounded-xl bg-app-card border border-app modal-shadow py-1.5 z-40"
+                  >
+                    {!task.isArchived && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onDuplicateTask(task.id);
+                        }}
+                        className="w-full px-3.5 py-2 text-sm text-app-fg hover:bg-app-subtle flex items-center gap-2 text-left"
+                      >
+                        <Copy className="w-4 h-4 text-app-muted" />
+                        <span>Duplicar tarefa</span>
+                      </button>
+                    )}
                     {task.isArchived ? (
                       <button
                         type="button"
@@ -311,6 +399,7 @@ export function TaskDetailModal({
               </div>
 
               <button
+                ref={closeBtnRef}
                 type="button"
                 onClick={onClose}
                 className="p-2 rounded-lg text-app-muted hover:text-app-fg hover:bg-app-subtle transition-colors"
@@ -328,12 +417,27 @@ export function TaskDetailModal({
               {/* Editable Title */}
               <div>
                 <input
+                  ref={titleInputRef}
                   type="text"
                   value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onFocus={() => setEditingTitle(true)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setTitleDraft(nextVal);
+                    setEditingTitle(true);
+                    setTitleDirty(nextVal !== task.title);
+                  }}
                   onBlur={handleSaveTitle}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      skipNextTitleBlurSaveRef.current = true;
+                      setTitleDraft(task.title);
+                      setEditingTitle(false);
+                      setTitleDirty(false);
                       e.currentTarget.blur();
                     }
                   }}
@@ -364,6 +468,13 @@ export function TaskDetailModal({
                     <textarea
                       value={descDraft}
                       onChange={(e) => setDescDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setDescDraft(task.description);
+                          setEditingDesc(false);
+                        }
+                      }}
                       rows={4}
                       autoFocus
                       placeholder="Descreva os detalhes da tarefa..."
@@ -466,8 +577,11 @@ export function TaskDetailModal({
                               if (e.key === 'Enter') {
                                 onUpdateChecklistItem(task.id, item.id, editingCheckText);
                                 setEditingCheckId(null);
+                                setEditingCheckText('');
                               } else if (e.key === 'Escape') {
+                                e.stopPropagation();
                                 setEditingCheckId(null);
+                                setEditingCheckText('');
                               }
                             }}
                             className="flex-1 rounded border border-app bg-app-bg px-2.5 py-1 text-sm text-app-fg"
@@ -570,7 +684,7 @@ export function TaskDetailModal({
                   }}
                   className="flex items-start gap-2.5"
                 >
-                  <UserAvatar src={CURRENT_USER.avatar} name={CURRENT_USER.name} size="sm" />
+                  <UserAvatar src={currentUser.avatar} name={currentUser.name} size="sm" />
                   <div className="flex-1 space-y-2">
                     <textarea
                       value={newComment}
@@ -617,6 +731,13 @@ export function TaskDetailModal({
                               <textarea
                                 value={editingCommentText}
                                 onChange={(e) => setEditingCommentText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.stopPropagation();
+                                    setEditingCommentId(null);
+                                    setEditingCommentText('');
+                                  }
+                                }}
                                 rows={2}
                                 autoFocus
                                 className="w-full rounded-lg border border-app bg-app-bg px-3 py-2 text-sm text-app-fg resize-none"
@@ -688,8 +809,9 @@ export function TaskDetailModal({
                   <select
                     id="detail-col"
                     value={task.columnId}
+                    disabled={task.isArchived}
                     onChange={(e) => onMoveTask(task.id, e.target.value)}
-                    className="w-full h-9 rounded-lg border border-app bg-app-card px-3 text-sm text-app-fg"
+                    className="w-full h-9 rounded-lg border border-app bg-app-card px-3 text-sm text-app-fg disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     {columns.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -698,6 +820,11 @@ export function TaskDetailModal({
                       </option>
                     ))}
                   </select>
+                  {task.isArchived && (
+                    <p className="mt-1.5 text-[11px] text-app-muted leading-snug">
+                      Restaure a tarefa antes de movê-la entre colunas.
+                    </p>
+                  )}
                 </div>
 
                 {/* Priority selector */}
@@ -792,7 +919,7 @@ export function TaskDetailModal({
                   ) : (
                     <div className="flex flex-wrap gap-x-2.5 gap-y-1.5">
                       {task.tags.map((name) => {
-                        const def = tags.find((t) => t.name === name);
+                        const color = getTagColor(tags, name);
                         return (
                           <span
                             key={name}
@@ -800,7 +927,7 @@ export function TaskDetailModal({
                           >
                             <span
                               className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: def?.color ?? '#64748B' }}
+                              style={{ backgroundColor: color }}
                             />
                             <span>{name}</span>
                           </span>
@@ -813,7 +940,7 @@ export function TaskDetailModal({
                     <div className="mt-2.5 p-3 rounded-lg bg-app-card border border-app space-y-2.5">
                       <div className="flex flex-wrap gap-1.5">
                         {tags.map((tg) => {
-                          const active = task.tags.includes(tg.name);
+                          const active = hasTag(task.tags, tg.name);
                           return (
                             <button
                               key={tg.name}
@@ -843,6 +970,10 @@ export function TaskDetailModal({
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               handleAddTag();
+                            } else if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setShowTagPicker(false);
+                              setTagInput('');
                             }
                           }}
                           placeholder="Nova etiqueta..."

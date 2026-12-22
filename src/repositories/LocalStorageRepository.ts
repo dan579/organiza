@@ -169,15 +169,20 @@ export class LocalStorageRepository implements BoardRepository {
       this.versionState = createInitialBoardVersionState(state, revision);
       return;
     }
-    const next = cloneBoardVersionState(this.versionState);
-    next.revision = revision;
+    const columnVersions: Record<string, number> = {};
     for (const col of state.columns) {
-      if (next.columnVersions[col.id] === undefined) next.columnVersions[col.id] = 1;
+      columnVersions[col.id] = this.versionState.columnVersions[col.id] ?? 1;
     }
+    const taskVersions: Record<string, number> = {};
     for (const task of state.tasks) {
-      if (next.taskVersions[task.id] === undefined) next.taskVersions[task.id] = 1;
+      taskVersions[task.id] = this.versionState.taskVersions[task.id] ?? 1;
     }
-    this.versionState = next;
+    this.versionState = {
+      boardVersion: this.versionState.boardVersion,
+      columnVersions,
+      taskVersions,
+      revision,
+    };
   }
 
   private resolveStorage(): StorageAdapter | null {

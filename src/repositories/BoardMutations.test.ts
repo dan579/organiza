@@ -619,4 +619,78 @@ describe('A05.7 — Contrato de mutações granulares', () => {
       false
     );
   });
+
+  it('11. valida dueDate real, checa expectedColumnVersion em archive/restore/delete/duplicate e limpa versões obsoletas', async () => {
+    const seed = buildSeedState();
+
+    // dueDate inválida deve ser rejeitada em task.create e task.update
+    const badCreateDate = validateBoardMutationEnvelope({
+      command: {
+        type: 'task.create',
+        taskId: generateUuid(),
+        title: 'Data inválida',
+        columnId: seed.columns[0].id,
+        dueDate: '2026-02-31',
+      },
+      context: makeContext(seed.id!),
+    });
+    assert.equal(badCreateDate.ok, false);
+    if (!badCreateDate.ok) assert.equal(badCreateDate.error.code, 'validation_failed');
+
+    const badUpdateDate = validateBoardMutationEnvelope({
+      command: {
+        type: 'task.update',
+        taskId: seed.tasks[0].id,
+        patch: { dueDate: '31/12/2026' },
+      },
+      context: makeContext(seed.id!),
+    });
+    assert.equal(badUpdateDate.ok, false);
+
+    // Data válida e null continuam aceitos
+    const validUpdateDate = validateBoardMutationEnvelope({
+      command: {
+        type: 'task.update',
+        taskId: seed.tasks[0].id,
+        patch: { dueDate: '2026-12-31' },
+      },
+      context: makeContext(seed.id!),
+    });
+    assert.equal(validUpdateDate.ok, true);
+
+    // expectedColumnVersion deve ser checado em task.archive, task.restore, task.delete e task.duplicate
+    const versions = createInitialBoardVersionState(seed, 'rev-1');
+    const colId = seed.tasks[0].columnId;
+    versions.columnVersions[colId] = 7;
+
+    for (const cmd of [
+      { type: 'task.archive' as const, taskId: seed.tasks[0].id },
+      { type: 'task.restore' as const, taskId: seed.tasks[0].id },
+      { type: 'task.delete' as const, taskId: seed.tasks[0].id },
+      { type: 'task.duplicate' as const, sourceTaskId: seed.tasks[0].id, newTaskId: generateUuid() },
+    ]) {
+      const conflict = applyGranularMutationToState(seed, versions, {
+        command: cmd,
+        context: makeContext(seed.id!),
+        concurrency: { expectedColumnVersion: 1 },
+      });
+      assert.equal(conflict.ok, false);
+      assert.equal(conflict.error?.code, 'version_conflict');
+      assert.equal(conflict.error?.entityId, colId);
+    }
+
+    // syncVersionState via save() deve remover chaves de tarefas/colunas excluídas
+    const { adapter } = createMemoryStorage({ [STORAGE_KEY]: serializeBoardState(seed) });
+    const repo = new LocalStorageRepository({ storage: adapter });
+    await repo.load();
+    const removedTaskId = seed.tasks[0].id;
+    assert.equal(repo.getVersionState().taskVersions[removedTaskId], 1);
+
+    const withoutTask: BoardState = {
+      ...seed,
+      tasks: seed.tasks.filter((t) => t.id !== removedTaskId),
+    };
+    await repo.save(withoutTask);
+    assert.equal(repo.getVersionState().taskVersions[removedTaskId], undefined);
+  });
 });

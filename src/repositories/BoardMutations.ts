@@ -392,6 +392,17 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+function isValidISODateOnly(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
 const VALID_PRIORITIES = new Set<TaskPriority>(['baixa', 'media', 'alta', 'urgente']);
 
 /**
@@ -524,6 +535,14 @@ export function validateBoardMutationEnvelope(
       if (command.priority !== undefined && !VALID_PRIORITIES.has(command.priority)) {
         return failValidation('Prioridade inválida para a tarefa.', 'task', command.taskId);
       }
+      if (
+        command.dueDate !== undefined &&
+        command.dueDate !== null &&
+        command.dueDate !== '' &&
+        !isValidISODateOnly(command.dueDate)
+      ) {
+        return failValidation('Data de vencimento inválida (use YYYY-MM-DD).', 'task', command.taskId);
+      }
       return { ok: true };
 
     case 'task.update':
@@ -538,6 +557,14 @@ export function validateBoardMutationEnvelope(
         !VALID_PRIORITIES.has(command.patch.priority)
       ) {
         return failValidation('Prioridade inválida para a tarefa.', 'task', command.taskId);
+      }
+      if (
+        command.patch.dueDate !== undefined &&
+        command.patch.dueDate !== null &&
+        command.patch.dueDate !== '' &&
+        !isValidISODateOnly(command.patch.dueDate)
+      ) {
+        return failValidation('Data de vencimento inválida (use YYYY-MM-DD).', 'task', command.taskId);
       }
       return { ok: true };
 
@@ -716,8 +743,15 @@ export function checkMutationConcurrency(
       sourceColId = command.columnId;
     } else if (command.type === 'column.reorder') {
       sourceColId = command.sourceColumnId;
-    } else if (command.type === 'task.move') {
+    } else if (
+      command.type === 'task.move' ||
+      command.type === 'task.archive' ||
+      command.type === 'task.restore' ||
+      command.type === 'task.delete'
+    ) {
       sourceColId = state.tasks.find((t) => t.id === command.taskId)?.columnId;
+    } else if (command.type === 'task.duplicate') {
+      sourceColId = state.tasks.find((t) => t.id === command.sourceTaskId)?.columnId;
     }
     if (sourceColId) {
       const actualColVersion = versions.columnVersions[sourceColId];

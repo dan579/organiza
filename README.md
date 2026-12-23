@@ -4,7 +4,7 @@ Aplicação de organização pessoal e gerenciamento de tarefas, construída com
 
 O Organiza centraliza tarefas, prioridades, prazos e produtividade em um quadro Kanban simples de usar — com uma arquitetura pensada para confiabilidade dos dados e evolução para persistência em nuvem.
 
-> **Estado atual:** desenvolvimento incremental. A aplicação funciona com persistência local robusta (demonstração pública isolada) e a arquitetura já está preparada para a integração com Supabase (Auth, PostgreSQL e Row Level Security), que é a próxima grande etapa do roadmap.
+> **Estado atual:** desenvolvimento incremental, etapa A06.4.4 concluída. A aplicação funciona com persistência local robusta (demonstração pública isolada). A modelagem relacional definitiva já está pronta: **20 migrations** em `supabase/migrations/` (tabelas, constraints, triggers de integridade, índices, RLS e privilégios) e **30 RPCs públicas** de mutação, com os contratos TypeScript alinhados ao catálogo PostgreSQL em `src/repositories/supabaseContracts.ts`. A próxima etapa é o adaptador Supabase (`SupabaseRepository`) e a validação em ambiente Supabase real.
 
 ## O produto
 
@@ -25,7 +25,7 @@ Fora do escopo da V1, por decisão de produto: equipes, colaboração, múltiplo
 - **React 19 + TypeScript + Vite**
 - **Tailwind CSS 4** e **Lucide** (ícones), tipografia Inter
 - Persistência atual: **LocalStorage** atrás de uma camada de repositório própria
-- Persistência futura: **Supabase** (Auth, PostgreSQL, RLS)
+- Persistência futura: **Supabase** (Auth, PostgreSQL, RLS) — schema, RLS e RPCs já modelados em migrations; adaptador em desenvolvimento
 - Testes automatizados com Vitest
 
 ## Arquitetura
@@ -45,7 +45,7 @@ Outras garantias já implementadas: validação e sanitização na leitura, migr
 
 O desenvolvimento segue um ciclo de **auditoria → implementação → verificação** a cada etapa, com testes automatizados, checagem de tipos e build de produção.
 
-Na última validação registrada: **120 testes aprovados em 17 suítes**, TypeScript sem erros e build de produção concluído.
+Na última validação registrada (A06.4.4): **136 testes aprovados**, cross-check 30/30 dos contratos TypeScript com o catálogo PostgreSQL (PGlite), TypeScript sem erros e build de produção concluído. Os relatórios técnicos de cada etapa estão na raiz do repositório (`A06.*.md`).
 
 Limitações conhecidas: drag-and-drop por toque ainda não implementado; etiquetas ainda usam o nome como identificador.
 
@@ -56,9 +56,9 @@ Limitações conhecidas: drag-and-drop por toque ainda não implementado; etique
 - [x] Qualidade e arquitetura (acessibilidade, desempenho, retornos de mutação)
 - [x] Camada de repositório e separação de preferências
 - [x] Identidade desacoplada e UUIDs
-- [ ] Contrato de mutações granulares (preparação para persistência relacional)
-- [ ] Modelagem relacional definitiva (boards, columns, tasks, tags, checklists, comentários, histórico, preferências)
-- [ ] Banco Supabase com migrations e políticas RLS
+- [x] Contrato de mutações granulares (preparação para persistência relacional)
+- [x] Modelagem relacional definitiva (boards, columns, tasks, tags, checklists, comentários, histórico, preferências)
+- [x] Banco Supabase com migrations e políticas RLS (20 migrations, 30 RPCs públicas, contratos TypeScript alinhados)
 - [ ] Autenticação e contas pessoais
 - [ ] `SupabaseRepository` (persistência remota atrás dos mesmos contratos)
 - [ ] Migração dos dados locais para a conta em nuvem

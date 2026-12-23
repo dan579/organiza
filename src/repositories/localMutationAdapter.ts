@@ -733,6 +733,53 @@ export function applyGranularMutationToState(
       break;
     }
 
+    case 'checklist.reorder': {
+      const task = state.tasks.find((t) => t.id === command.taskId);
+      if (!task) {
+        return makeFailedResult(state, versions, {
+          code: 'not_found',
+          message: 'Tarefa não encontrada.',
+          entity: 'task',
+          entityId: command.taskId,
+        });
+      }
+      if (task.isArchived) {
+        return makeFailedResult(state, versions, {
+          code: 'validation_failed',
+          message: 'Restaure a tarefa arquivada antes de reordenar o checklist.',
+          entity: 'task',
+          entityId: command.taskId,
+        });
+      }
+      const currentIdx = task.checklist.findIndex((i) => i.id === command.itemId);
+      if (currentIdx === -1) {
+        return makeFailedResult(state, versions, {
+          code: 'not_found',
+          message: 'Item do checklist não encontrado.',
+          entity: 'checklist',
+          entityId: command.itemId,
+        });
+      }
+      const clampedIdx = Math.max(0, Math.min(command.targetIndex, task.checklist.length - 1));
+      if (clampedIdx === currentIdx) {
+        return makeNoopResult(state, versions);
+      }
+      const reordered = [...task.checklist];
+      const [moved] = reordered.splice(currentIdx, 1);
+      reordered.splice(clampedIdx, 0, moved);
+      const updatedItems = reordered.map((item, idx) => ({ ...item, position: idx }));
+      const nextTs = baseOps.now ?? new Date().toISOString();
+      nextState = {
+        ...state,
+        tasks: state.tasks.map((t) =>
+          t.id === command.taskId
+            ? { ...t, checklist: updatedItems, updatedAt: nextTs }
+            : t
+        ),
+      };
+      break;
+    }
+
     case 'comment.create': {
       const task = state.tasks.find((t) => t.id === command.taskId);
       if (!task) {

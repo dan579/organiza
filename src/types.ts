@@ -17,10 +17,16 @@ export interface ChecklistItem {
   text: string;
   completed: boolean;
   createdAt: string;
+  /** Posição monotônica opcional (SQL: bigint convertido de forma segura). */
+  position?: number;
+  /** Versão otimista opcional do item no banco relacional. */
+  version?: number;
 }
 
 export interface TaskComment {
   id: string;
+  /** Identificador UUID do autor (nullable no SQL caso a conta tenha sido removida). */
+  authorId?: string | null;
   authorName: string;
   authorAvatar?: string;
   content: string;
@@ -47,9 +53,15 @@ export type HistoryEventType =
 
 export interface TaskHistoryEvent {
   id: string;
+  /** Identificador UUID do quadro ao qual o evento pertence (SQL: board_id). */
+  boardId?: string;
+  /** Identificador UUID do ator (nullable no SQL caso a conta tenha sido removida). */
+  actorId?: string | null;
   type: HistoryEventType;
   message: string;
   actorName: string;
+  /** Metadados estruturados opcionais (SQL: metadata jsonb; sem conteúdo bruto de comentários). */
+  metadata?: Record<string, unknown>;
   createdAt: string;
 }
 
@@ -63,8 +75,14 @@ export interface KanbanColumn {
 }
 
 export interface TagDefinition {
+  /** Identificador UUID opcional da etiqueta (obrigatório na camada SQL). */
+  id?: string;
   name: string;
+  /** Nome normalizado gerado no servidor (lower(btrim(name))). */
+  normalizedName?: string;
   color: string;
+  /** Versão otimista opcional da etiqueta no banco relacional. */
+  version?: number;
 }
 
 export interface Task {

@@ -21,6 +21,10 @@ export interface BoardVersionState {
   columnVersions: Record<string, EntityVersion>;
   /** Versão individual de cada tarefa (campos, checklist, comentários, posição). */
   taskVersions: Record<string, EntityVersion>;
+  /** Versão individual opcional de cada etiqueta (SQL: tags.version). */
+  tagVersions?: Record<string, EntityVersion>;
+  /** Versão individual opcional de cada item de checklist (SQL: checklist_items.version). */
+  checklistVersions?: Record<string, EntityVersion>;
   /** Token opaco de revisão do armazenamento completo (quando fornecido pelo repositório). */
   revision: string | null;
 }
@@ -34,6 +38,10 @@ export interface MutationExpectedVersion {
   /** Versão esperada da coluna de destino em movimentações entre colunas. */
   expectedTargetColumnVersion?: EntityVersion;
   expectedTaskVersion?: EntityVersion;
+  /** Versão esperada da etiqueta (SQL: p_expected_tag_version). */
+  expectedTagVersion?: EntityVersion;
+  /** Versão esperada do item de checklist (SQL: p_expected_item_version). */
+  expectedItemVersion?: EntityVersion;
   expectedRevision?: string | null;
 }
 
@@ -64,12 +72,25 @@ export type MutationErrorCode =
   | 'revision_conflict'
   | 'validation_failed'
   | 'not_found'
+  | 'limit_exceeded'
+  | 'account_deleting'
   | 'unauthorized'
   | 'unavailable'
   | 'quota_exceeded'
   | 'network'
   | 'persistence_failed'
   | 'unknown';
+
+/** Mapeamento exato entre SQLSTATE customizados do Organiza (PostgreSQL) e códigos TS. */
+export const SQL_ERROR_CODE_MAP: Readonly<Record<string, MutationErrorCode>> = {
+  ORG01: 'version_conflict',
+  ORG02: 'revision_conflict',
+  ORG03: 'validation_failed',
+  ORG04: 'not_found',
+  ORG05: 'limit_exceeded',
+  ORG06: 'account_deleting',
+  '42501': 'unauthorized',
+};
 
 export interface BoardMutationError {
   code: MutationErrorCode;
@@ -176,6 +197,12 @@ export type BoardMutationCommand =
       patch: ChecklistUpdatePatch;
     }
   | { type: 'checklist.delete'; taskId: string; itemId: string }
+  | {
+      type: 'checklist.reorder';
+      taskId: string;
+      itemId: string;
+      targetIndex: number;
+    }
   // --- Comentários ---
   | { type: 'comment.create'; taskId: string; commentId: string; content: string }
   | { type: 'comment.update'; taskId: string; commentId: string; content: string }
@@ -200,6 +227,8 @@ export interface BoardMutationEnvelope<
 export interface BoardMutationAffectedIds {
   columns: string[];
   tasks: string[];
+  /** Identificadores UUID das etiquetas afetadas (retornado pelo contrato SQL). */
+  tags?: string[];
 }
 
 export interface BoardMutationResult<T = undefined> {
@@ -321,6 +350,7 @@ export function describeBoardMutation(
     case 'checklist.create':
     case 'checklist.update':
     case 'checklist.delete':
+    case 'checklist.reorder':
       return {
         atomicity: 'atomic_multi_record',
         requiresTransaction: true,
@@ -368,6 +398,10 @@ export function cloneBoardVersionState(versions: BoardVersionState): BoardVersio
     boardVersion: versions.boardVersion,
     columnVersions: { ...versions.columnVersions },
     taskVersions: { ...versions.taskVersions },
+    ...(versions.tagVersions ? { tagVersions: { ...versions.tagVersions } } : {}),
+    ...(versions.checklistVersions
+      ? { checklistVersions: { ...versions.checklistVersions } }
+      : {}),
     revision: versions.revision,
   };
 }
@@ -630,6 +664,15 @@ export function validateBoardMutationEnvelope(
       }
       return { ok: true };
 
+    case 'checklist.reorder':
+      if (!isNonEmptyString(command.taskId) || !isNonEmptyString(command.itemId)) {
+        return failValidation('IDs da tarefa e do item são obrigatórios.', 'checklist');
+      }
+      if (!Number.isInteger(command.targetIndex) || command.targetIndex < 0) {
+        return failValidation('Índice de reordenação do checklist inválido.', 'checklist', command.itemId);
+      }
+      return { ok: true };
+
     case 'comment.create':
       if (!isNonEmptyString(command.taskId) || !isNonEmptyString(command.commentId)) {
         return failValidation('IDs da tarefa e do comentário são obrigatórios.', 'comment');
@@ -791,6 +834,62 @@ export function checkMutationConcurrency(
           entityId: targetColId,
           expectedVersion: concurrency.expectedTargetColumnVersion,
           actualVersion: actualTargetVersion,
+        };
+      }
+    }
+  }
+
+  if (concurrency.expectedItemVersion !== undefined && versions.checklistVersions) {
+    if (
+      command.type === 'checklist.update' ||
+      command.type === 'checklist.delete' ||
+      command.type === 'checklist.reorder'
+    ) {
+      const actualItemVersion = versions.checklistVersions[command.itemId];
+      if (
+        actualItemVersion !== undefined &&
+        actualItemVersion !== concurrency.expectedItemVersion
+      ) {
+        return {
+          code: 'version_conflict',
+          message: 'O item do checklist foi alterado por outra operação.',
+          entity: 'checklist',
+          entityId: command.itemId,
+          expectedVersion: concurrency.expectedItemVersion,
+          actualVersion: actualItemVersion,
+        };
+      }
+    }
+  }
+
+  if (concurrency.expectedTagVersion !== undefined && versions.tagVersions) {
+    let tagKey: string | undefined;
+    if (command.type === 'tag.update') {
+      tagKey = command.currentName;
+    } else if (command.type === 'tag.delete') {
+      tagKey = command.name;
+    } else if (command.type === 'tag.attach_to_task' || command.type === 'tag.detach_from_task') {
+      tagKey = command.tagName;
+    }
+    if (tagKey) {
+      const tagDef = state.tags.find(
+        (t) =>
+          (t.id && t.id === tagKey) ||
+          t.name.trim().toLowerCase() === tagKey!.trim().toLowerCase()
+      );
+      const versionKey = tagDef?.id ?? tagKey;
+      const actualTagVersion = versions.tagVersions[versionKey];
+      if (
+        actualTagVersion !== undefined &&
+        actualTagVersion !== concurrency.expectedTagVersion
+      ) {
+        return {
+          code: 'version_conflict',
+          message: 'A etiqueta foi alterada por outra operação.',
+          entity: 'tag',
+          entityId: versionKey,
+          expectedVersion: concurrency.expectedTagVersion,
+          actualVersion: actualTagVersion,
         };
       }
     }
